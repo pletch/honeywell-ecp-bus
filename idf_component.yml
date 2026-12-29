@@ -1,0 +1,3 @@
+version: "0.1.0"
+description: Honeywell/Ademco ECP keypad bus for Vista alarm panels
+license: LGPL-2.1-only
