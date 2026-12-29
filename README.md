@@ -3,6 +3,10 @@
 The Honeywell/Ademco ECP keypad bus for Vista alarm panels, as an ESP-IDF component: bus timing,
 framing, keypad and AUI writes, and expander, RF receiver and long-range radio emulation.
 
+**Looking to connect your alarm to Home Assistant?** You want
+[esphome-vistaECP-idf](https://github.com/pletch/esphome-vistaECP-idf), not this repo. It downloads this
+code by itself.
+
 Used by [esphome-vistaECP-idf](https://github.com/pletch/esphome-vistaECP-idf) and by the
 esphome-vistaTS touchscreen. Each pins a commit of this repo and downloads it when it builds, so a
 change here reaches a project only when that project's pin is updated.
@@ -13,16 +17,71 @@ component: do not list it under `external_components:`.
 Not affiliated with Honeywell or Resideo. Their names appear only to say which panels this works
 with.
 
+## Tested on
+
+| Panel | Chip | Project |
+|---|---|---|
+| Vista-20P | ESP32-S3 | esphome-vistaECP-idf |
+| Vista-20P | ESP32-P4 | esphome-vistaTS |
+| Vista-20SE, with `LEGACY_SE_PROTOCOL` | ESP32-S3 | esphome-vistaECP-idf |
+
+The SE panel was tested before this code moved to its own repo; since then the SE version has only been
+compiled. Builds use ESP-IDF 6.1.1. Other panels and chips are untested.
+
 ## Using it
+
+In an ESPHome component's `__init__.py`:
 
 ```python
 esp32.add_idf_component(name="honeywell-ecp-bus", repo="https://github.com/pletch/honeywell-ecp-bus.git", ref="<commit>")
 ```
 
-```cpp
-#include "ecp_bus/vista_bus.h"
-#include "ecp_bus/ecp_log.h"
+In a plain ESP-IDF project, in `main/idf_component.yml`:
+
+```yaml
+dependencies:
+  honeywell-ecp-bus:
+    git: https://github.com/pletch/honeywell-ecp-bus.git
+    version: "<commit>"
 ```
+
+This example only listens. It prints each packet from the panel:
+
+```cpp
+#include <cstdio>
+
+#include "ecp_bus/ecp_log.h"
+#include "ecp_bus/vista_bus.h"
+
+static void log_line(EcpLogLevel level, const char *tag, int line, const char *format, va_list args) {
+  printf("[%s:%d] ", tag, line);
+  vprintf(format, args);
+  printf("\n");
+}
+
+extern "C" void app_main() {
+  ecp_set_log_hook(log_line);
+
+  static VistaBus bus;
+  // First argument: true if the RX pin follows the Yellow wire, false if your interface inverts it.
+  bus.set_line_inversion(true, true);
+  bus.begin(1, 16, 15);  // UART, RX pin (Yellow), TX pin (Green)
+
+  char data[sizeof(ReceivedPacket::payload)];
+  int len, type, source;
+  while (true) {
+    // Waits for a packet. Type -1 is only a wake-up, with no data.
+    if (!bus.read_packet(data, len, type, source, true) || type < 0)
+      continue;
+    for (int i = 0; i < len; i++)
+      printf("%02X ", static_cast<uint8_t>(data[i]));
+    printf("\n");
+  }
+}
+```
+
+The bus runs at about 12 V, so it needs an interface circuit: **never connect its wires straight to the
+ESP32**. Take care with the output too, as some packets carry the codes typed at keypads.
 
 The app must set `CONFIG_FREERTOS_HZ=1000`, `CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD` and
 `CONFIG_UART_ISR_IN_IRAM`. Nothing is logged until the app calls `ecp_set_log_hook()`.
