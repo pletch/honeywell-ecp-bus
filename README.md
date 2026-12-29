@@ -7,8 +7,9 @@ framing, keypad and AUI writes, and expander, RF receiver and long-range radio e
 [esphome-vistaECP-idf](https://github.com/pletch/esphome-vistaECP-idf), not this repo. It downloads this
 code by itself.
 
-Used by [esphome-vistaECP-idf](https://github.com/pletch/esphome-vistaECP-idf) and by the
-esphome-vistaTS touchscreen. Each pins a commit of this repo and downloads it when it builds, so a
+Used by [esphome-vistaECP-idf](https://github.com/pletch/esphome-vistaECP-idf) and by
+[esphome-vistaTS](https://github.com/pletch/esphome-vistaTS), a wall touchscreen for the
+Vista-20P. Each pins a commit of this repo and downloads it when it builds, so a
 change here reaches a project only when that project's pin is updated.
 
 It does not depend on ESPHome, so any ESP-IDF project can use it. It is not an ESPHome external
@@ -22,7 +23,7 @@ with.
 | Panel | Chip | Project |
 |---|---|---|
 | Vista-20P | ESP32-S3 | esphome-vistaECP-idf |
-| Vista-20P | ESP32-P4 | esphome-vistaTS |
+| Vista-20P | ESP32-P4 | [esphome-vistaTS](https://github.com/pletch/esphome-vistaTS) |
 | Vista-20SE, with `LEGACY_SE_PROTOCOL` | ESP32-S3 | esphome-vistaECP-idf |
 
 The SE panel was tested before this code moved to its own repo; since then the SE version has only been
