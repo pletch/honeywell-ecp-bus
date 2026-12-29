@@ -5,3 +5,5 @@ idf_component_register(
 )
 # Only for ECP_BUS_DEBUG_PULSE, and only in the build when the app asks for it.
 idf_component_optional_requires(PRIVATE esp_driver_rmt)
+# ESP-IDF's config structs gain fields between versions; the ones not named here are meant to be zero.
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-missing-field-initializers)
