@@ -101,6 +101,14 @@ Set `ecp_bus_path` in either project's YAML to a local copy of this repo. The fo
 called `honeywell-ecp-bus`, as ESP-IDF takes the component's name from it. Once the change works, commit and
 push here, then update `ECP_BUS_REF` in each project's `__init__.py` and take the setting out.
 
+## Disclaimer
+
+This is hobby code, **not UL-listed or certified** for burglary, fire or any other use, and it must not
+be relied on for safety. You connect it to an alarm system at your own risk. To the extent the law
+allows, the author accepts no responsibility for any effect on that system or its monitoring, including
+missed or false alarms, damage, injury, or loss. It comes without warranty of any kind; the license
+below has the full terms.
+
 ## License
 
 GNU Lesser General Public License v2.1 (`COPYING.LESSER`). Derived from
