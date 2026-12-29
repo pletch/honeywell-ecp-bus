@@ -1,4 +1,4 @@
-# ecp-bus
+# honeywell-ecp-bus
 
 The Honeywell/Ademco ECP keypad bus for Vista alarm panels, as an ESP-IDF component: bus timing,
 framing, keypad and AUI writes, and expander, RF receiver and long-range radio emulation.
@@ -7,10 +7,16 @@ Used by [esphome-vistaECP-idf](https://github.com/pletch/esphome-vistaECP-idf) a
 esphome-vistaTS touchscreen. Each pins a commit of this repo and downloads it when it builds, so a
 change here reaches a project only when that project's pin is updated.
 
+It does not depend on ESPHome, so any ESP-IDF project can use it. It is not an ESPHome external
+component: do not list it under `external_components:`.
+
+Not affiliated with Honeywell or Resideo. Their names appear only to say which panels this works
+with.
+
 ## Using it
 
 ```python
-esp32.add_idf_component(name="ecp-bus", repo="https://github.com/pletch/ecp-bus.git", ref="<commit>")
+esp32.add_idf_component(name="honeywell-ecp-bus", repo="https://github.com/pletch/honeywell-ecp-bus.git", ref="<commit>")
 ```
 
 ```cpp
@@ -32,7 +38,7 @@ Build flags, which must reach this component and the app alike:
 ## Trying a change
 
 Set `ecp_bus_path` in either project's YAML to a local copy of this repo. The folder must be
-called `ecp-bus`, as ESP-IDF takes the component's name from it. Once the change works, commit and
+called `honeywell-ecp-bus`, as ESP-IDF takes the component's name from it. Once the change works, commit and
 push here, then update `ECP_BUS_REF` in each project's `__init__.py` and take the setting out.
 
 ## License

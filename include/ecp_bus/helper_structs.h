@@ -1,7 +1,7 @@
 // Copyright (C) 2020 Alain Turbide
 // Copyright (C) 2025-2026 Tim Pletcher
 //
-// This file is part of ecp-bus, taken from esphome-vistaECP-idf and derived from esphome-vistaECP
+// This file is part of honeywell-ecp-bus, taken from esphome-vistaECP-idf and derived from esphome-vistaECP
 // (https://github.com/Dilbert66/esphome-vistaECP).
 //
 // Licensed under the GNU Lesser General Public License v2.1.
