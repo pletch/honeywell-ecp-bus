@@ -119,6 +119,19 @@ class VistaECP {
   // from the data byte if applicable.
   void dispatch_legacy_status_packet(uint8_t header);
 
+  // 0xFE — sent when a hardwired zone is added or deleted in zone programming.
+  //        A frame that does not check out goes to the unrecognized bytes.
+  void dispatch_fe();
+
+  // Collect a byte from the panel that matched no frame type.  A 0x00 only
+  // counts inside a run: the panel ends every frame with one.
+  void note_unrecognized_byte(uint8_t b);
+
+  // Queue the collected run as one UNRECOGNIZED packet, once the bus has been
+  // quiet for K_UNRECOGNIZED_GAP_US, or right away if 'force' is set (a known
+  // header follows, and the packets should stay in order).
+  void flush_unrecognized(bool force);
+
   // Enqueue a single-byte debug packet so the application can log unknown headers.
   // 'type' distinguishes primary (0) vs. monitor (1) UART source.
   void dispatch_debug(uint8_t header, uint8_t type);
@@ -179,6 +192,10 @@ class VistaECP {
   // Non-blocking: the poll is the panel's grant for a nudge we requested, so
   // the message is already queued.  See deviceMsgQueue notes in vista_bus.h.
   void quick_decode_fb_(const char *cbuf);
+
+  // Run of unrecognized bytes in progress; touched by rx_tx_task only.
+  ReceivedPacket unrecognized_{};
+  int64_t unrecognized_last_us_ = 0;
 
   // Counter for consecutive F6 ACK misses after a pulse mark; reset on success.
   uint8_t ack_failures_ = 0;

@@ -87,6 +87,9 @@ ESP32**. Take care with the output too, as some packets carry the codes typed at
 The app must set `CONFIG_FREERTOS_HZ=1000`, `CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD` and
 `CONFIG_UART_ISR_IN_IRAM`. Nothing is logged until the app calls `ecp_set_log_hook()`.
 
+Bytes from the panel that match no known message arrive as one packet per burst, with source
+`PacketType::UNRECOGNIZED`. They are rare on a healthy bus, so they are worth counting.
+
 Build flags, which must reach this component and the app alike:
 
 | Flag | Effect |

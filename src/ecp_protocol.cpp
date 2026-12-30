@@ -974,6 +974,66 @@ void VistaECP::dispatch_legacy_status_packet(uint8_t header) {
   }
 }
 
+// 0xFE — zone programming frame.
+//
+// Seen on a Vista-20P (10.23) after the key that accepts input type "Aux Wire"
+// for a zone, or that confirms deleting such a zone:
+//   [0]   0xFE  (already consumed by the main loop)
+//   [1]   00 or 15, meaning unknown
+//   [2]   length of the rest, checksum included
+//   [3..] body + checksum; "01 32 03 F8 CF" for zone 42, where the 16-bit
+//         value is 0x350 + 4 * zone
+//
+// Recognized so that it is not taken for corruption; the value can also contain
+// a byte such as F8 that the main loop would take for a header.
+void VistaECP::dispatch_fe() {
+  uint8_t data[K_RX_BUF_SIZE + 1];
+  ReceivedPacket received_packet{};
+  received_packet.type = 0;
+  received_packet.payload[0] = static_cast<char>(0xFE);
+
+  this->get_packet_event(&received_packet, data, 1, 2, vistabus_.uart_num, pdMS_TO_TICKS(K_UART_DELAY),
+                         vistabus_.uartevtQueue, sizeof(data));
+  if (received_packet.size == 3) {
+    const int want = static_cast<uint8_t>(received_packet.payload[2]);
+    if (want > 0 && want <= static_cast<int>(sizeof(received_packet.payload)) - 3) {
+      this->get_packet_event(&received_packet, data, 3, want, vistabus_.uart_num, pdMS_TO_TICKS(K_UART_DELAY),
+                             vistabus_.uartevtQueue, sizeof(data));
+      if (received_packet.size == want + 3 && valid_chksum(received_packet.payload, 0, received_packet.size)) {
+        received_packet.source = static_cast<int>(PacketType::ZONE_PROGRAMMING);
+        xQueueSend(vistabus_.receiveQueue, &received_packet, pdMS_TO_TICKS(0));
+        return;
+      }
+    }
+  }
+
+  for (int i = 0; i < received_packet.size; i++)
+    this->note_unrecognized_byte(static_cast<uint8_t>(received_packet.payload[i]));
+}
+
+void VistaECP::note_unrecognized_byte(uint8_t b) {
+  this->flush_unrecognized(false);  // a run that ended a while ago stays separate
+  if (b == 0 && this->unrecognized_.size == 0)
+    return;
+  // A run longer than the payload is cut short, but is still one run.
+  if (this->unrecognized_.size < static_cast<int>(sizeof(this->unrecognized_.payload)))
+    this->unrecognized_.payload[this->unrecognized_.size++] = static_cast<char>(b);
+  this->unrecognized_last_us_ = esp_timer_get_time();
+}
+
+void VistaECP::flush_unrecognized(bool force) {
+  auto &run = this->unrecognized_;
+  if (run.size == 0 || (!force && esp_timer_get_time() - this->unrecognized_last_us_ < K_UNRECOGNIZED_GAP_US))
+    return;
+  // Drop the frame-end zeros.  The first byte is never zero, so one always remains.
+  while (run.size > 1 && run.payload[run.size - 1] == 0)
+    run.size--;
+  run.type = 0;
+  run.source = static_cast<int>(PacketType::UNRECOGNIZED);
+  xQueueSend(vistabus_.receiveQueue, &run, pdMS_TO_TICKS(0));
+  run = ReceivedPacket{};
+}
+
 // Enqueue a single-byte debug/unknown-header packet so the application can log it.
 // type 0 = from the primary UART; type 1 = from the monitor (expansion-bus) UART.
 void VistaECP::dispatch_debug(uint8_t header, uint8_t type) {

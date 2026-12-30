@@ -62,6 +62,10 @@ inline constexpr uint8_t K_F9_ECHO_WAIT_MS = 30;
 inline constexpr uint8_t K_F9_STATUS_REQUEST = 0x53;  // body type of the F9 frame the panel echoes
 inline constexpr uint8_t K_ZERO_LEN_ECHO_WAIT_MS = 50;
 
+// Unrecognized bytes closer together than this count as one run.  Bytes of a
+// frame are 2.5 ms apart; the panel's frames are 60 ms or more apart.
+inline constexpr int64_t K_UNRECOGNIZED_GAP_US = 20'000;
+
 // Wait for the panel's echo after an F6 poll to another device, counted
 // from the end of the poll.  The echo follows the device's reply, so it
 // comes later the longer the reply: measured 32-36 ms after a 9-byte

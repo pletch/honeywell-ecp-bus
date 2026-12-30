@@ -529,6 +529,9 @@ void VistaBus::rx_tx_task_(void *args) {
     uint8_t buf[1];
     const int rx_bytes = vprotocol_->handle_uart_events(pkt_to_send, buf);
 
+    if (!rx_bytes)
+      vprotocol_->flush_unrecognized(false);
+
     if (rx_bytes) {
       this->panel_connected_ = true;
       last_data_received_ = esp_timer_get_time();
@@ -538,6 +541,22 @@ void VistaBus::rx_tx_task_(void *args) {
       // there is no ACK to wait for.
       if (vprotocol_->req_to_send && vprotocol_->pulse_marked && pkt_to_send.type == 2)
         vprotocol_->req_to_send = false;
+
+      // Keep a run of unrecognized bytes ahead of the frame that ends it.
+      switch (buf[0]) {
+        case 0xF2:
+        case 0xF6:
+        case 0xF7:
+        case 0xF8:
+        case 0xF9:
+        case 0xFA:
+        case 0xFB:
+        case 0xFE:
+          vprotocol_->flush_unrecognized(true);
+          break;
+        default:
+          break;
+      }
 
       // Route the received command byte to the appropriate handler.
       // Each 0xFx value corresponds to a specific panel message type
@@ -558,12 +577,11 @@ void VistaBus::rx_tx_task_(void *args) {
         vprotocol_->dispatch_fb();  // 2400-series extended data
       } else if (vprotocol_->legacy_protocol && vprotocol_->is_2400) {
         vprotocol_->dispatch_legacy_status_packet(buf[0]);  // SE-series status
-      } else if (buf[0] == 0) {
-        // Single zero byte — discard silently.
+      } else if (buf[0] == 0xFE && !vprotocol_->legacy_protocol) {
+        vprotocol_->dispatch_fe();  // zone programming
       } else {
-#ifdef ECP_BUS_DEBUG_LOG
-        vprotocol_->dispatch_debug(buf[0], 0);
-#endif
+        // Zeros between frames are discarded there.
+        vprotocol_->note_unrecognized_byte(buf[0]);
       }
     }
 
