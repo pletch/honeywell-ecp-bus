@@ -155,6 +155,13 @@ inline constexpr int64_t K_PULSE_ACK_TIMEOUT_US = 1'200'000;  // 1.2 s
 inline constexpr int64_t K_BAUD_SWITCH_MARK_MIN_US = 5'700;
 inline constexpr int64_t K_BAUD_SWITCH_MARK_MAX_US = 6'300;
 
+// Wait for the 2400-baud byte after that mark.  It is complete about 11.5 ms
+// after the mark ends, and the wait starts about 2 ms after it.  A 10 ms wait
+// ran out just as the byte finished on about a third of polls, which put the
+// line rate back to 4800 with the byte's stop bits still arriving.  The wait
+// ends as soon as the byte is in, so the extra room costs nothing.
+inline constexpr uint8_t K_PREAMBLE_WAIT_MS = 15;
+
 // SE write-window bounds: the keypad may transmit a character when the yellow
 // wire high-time falls outside the [min,max] range (i.e. the panel has opened
 // the bus for keypad input).

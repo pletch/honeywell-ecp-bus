@@ -143,7 +143,8 @@ class Vista20P : public ProtocolBase<Vista20P> {
                 uart_event_t pre_evt{};
                 bytes = 0;
 
-                while (xQueueReceive(this->vistabus_.uartevtQueue, (void *) &pre_evt, pdMS_TO_TICKS(10)) == pdPASS) {
+                while (xQueueReceive(this->vistabus_.uartevtQueue, (void *) &pre_evt,
+                                     pdMS_TO_TICKS(K_PREAMBLE_WAIT_MS)) == pdPASS) {
                   // BREAK and error events are not the preamble
                   // byte; keep waiting for the one that is.
                   if (pre_evt.type != UART_DATA)

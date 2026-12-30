@@ -207,8 +207,8 @@ class VistaSE : public ProtocolBase<VistaSE> {
                     // ecp_prot_vista20P.h.
                     uart_event_t pre_evt{};
                     bytes = 0;
-                    while (xQueueReceive(this->vistabus_.uartevtQueue, (void *) &pre_evt, pdMS_TO_TICKS(15)) ==
-                           pdPASS) {
+                    while (xQueueReceive(this->vistabus_.uartevtQueue, (void *) &pre_evt,
+                                         pdMS_TO_TICKS(K_PREAMBLE_WAIT_MS)) == pdPASS) {
                       // BREAK and error events are not the
                       // preamble byte; keep waiting for the
                       // one that is.
