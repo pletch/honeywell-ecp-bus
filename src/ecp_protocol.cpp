@@ -91,15 +91,16 @@ int VistaECP::uart_read_bytes_event(uart_port_t uart_num, uint8_t *rxbuf, int le
 // Wait for the next rising edge that clocks a mark-pulse byte onto the bus, then
 // load 'byte' straight into the UART transmit FIFO.
 //
-// Returns false, with nothing written, when no edge arrived: either
-// xTaskNotifyWait() timed out, or the transmit-window timer fired its sentinel.
-// Both cases used to be discarded and the byte written regardless, which put it
-// on a shared open-collector bus at a moment the panel had not opened.  That is
-// harmless for address < 8, where bytes 1 and 2 are zero and skipped anyway, but
-// a real collision for higher addresses on panels that emit only one rising edge
-// after the write window -- the 4140XMPT2 called out in mark_pulse() below is
-// exactly such a panel.  The interrupt is armed for the rising edge throughout
-// this sequence, so every GPIO notification here is one.
+// Returns false, with nothing written, when the transmit-window timer fired its
+// sentinel, or when no edge arrived in time and 'send_without_edge' is false.
+//
+// With 'send_without_edge' true, a wait that times out sends the byte anyway.
+// Address bytes 2 and 3 need this on panels that give only one rising edge after
+// the write window: a 4140XMPT2 pulse capture showed a single 13.5 ms low and
+// then more than 20 ms high in all 259 windows.  Its keypads at addresses 20-22
+// worked with those bytes sent on the timeout, and without them the panel never
+// sees the address.  The interrupt is armed for the rising edge throughout this
+// sequence, so every GPIO notification here is one.
 //
 // The byte must start within a fraction of a bit (208 us) of the panel's edge:
 // one bit late, its start bit lands in address 0's slot and its address bit in
@@ -114,17 +115,19 @@ int VistaECP::uart_read_bytes_event(uart_port_t uart_num, uint8_t *rxbuf, int le
 // top of mark_pulse_() ensures, and on nothing else writing to this UART during
 // the pulse.  noinline keeps the code in IRAM rather than folded into the
 // (flash-resident) caller.
-static bool IRAM_ATTR __attribute__((noinline))
-send_pulse_byte_on_edge(uart_dev_t *hw, uint8_t byte, uint32_t timeout_ms) {
+static bool IRAM_ATTR __attribute__((noinline)) send_pulse_byte_on_edge(uart_dev_t *hw, uint8_t byte,
+                                                                        uint32_t timeout_ms, bool send_without_edge) {
   // Matches the value sent by VistaECP::timer_isr_handler().  Only the SE
   // protocol arms that timer, but mark_pulse() is shared by both.
   constexpr uint32_t k_tx_window_timer_sentinel = 0xFFFFFFFF;
 
   uint32_t notified = 0;
-  if (xTaskNotifyWait(0, 0xFFFFFFFF, &notified, pdMS_TO_TICKS(timeout_ms)) != pdPASS)
+  if (xTaskNotifyWait(0, 0xFFFFFFFF, &notified, pdMS_TO_TICKS(timeout_ms)) != pdPASS) {
+    if (!send_without_edge)
+      return false;
+  } else if (notified == k_tx_window_timer_sentinel) {
     return false;
-  if (notified == k_tx_window_timer_sentinel)
-    return false;
+  }
   uart_ll_write_txfifo(hw, &byte, 1);
   return true;
 }
@@ -188,7 +191,7 @@ void VistaECP::mark_pulse_(int uart_num, uint8_t address) {
     // Wait for the first rising edge (panel releases the bus after the 13 ms
     // low), then send the first pulse byte.  No edge means the panel never
     // opened a window, so there is nothing to write into at all.
-    if (!send_pulse_byte_on_edge(hw, static_cast<uint8_t>(snd_data[0]), k_first_edge_wait_ms)) {
+    if (!send_pulse_byte_on_edge(hw, static_cast<uint8_t>(snd_data[0]), k_first_edge_wait_ms, false)) {
       ECP_LOGD(TAG,
                "mark_pulse: no rising edge within %ums for address %u; "
                "pulse abandoned",
@@ -208,15 +211,16 @@ void VistaECP::mark_pulse_(int uart_num, uint8_t address) {
     // Wait for the second rising edge and send the second byte.  It is never
     // zero here: addresses 16-23 carry 0xFF in it.
     // Note: older panels (e.g. 4140XMPT2) only produce one rising edge after
-    // the 13 ms low and will not trigger this second window.
-    if (!send_pulse_byte_on_edge(hw, static_cast<uint8_t>(snd_data[1]), k_next_edge_wait_ms))
+    // the 13 ms low, so this byte and the next go out when the wait ends.  Newer
+    // panels give the edges about 3 ms apart, inside the wait.
+    if (!send_pulse_byte_on_edge(hw, static_cast<uint8_t>(snd_data[1]), k_next_edge_wait_ms, true))
       return;
 
     if (snd_data[2] == 0)
       return;
 
-    // Wait for the third rising edge and send the third byte.
-    send_pulse_byte_on_edge(hw, static_cast<uint8_t>(snd_data[2]), k_next_edge_wait_ms);
+    // Wait for the third rising edge, or the end of the wait, and send the third byte.
+    send_pulse_byte_on_edge(hw, static_cast<uint8_t>(snd_data[2]), k_next_edge_wait_ms, true);
   };
 
   send_pulse_bytes();
