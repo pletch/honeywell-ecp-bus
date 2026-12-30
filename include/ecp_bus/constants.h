@@ -172,6 +172,24 @@ inline constexpr uint8_t K_PREAMBLE_WAIT_MS = 15;
 inline constexpr int64_t K_SE_WRITE_WINDOW_BELOW_US = 60'000;
 inline constexpr int64_t K_SE_WRITE_WINDOW_ABOVE_US = 150'000;
 
+// SE only: what the main task tells the monitor task about a break, so that it
+// can read the keypads, which send at 2400 baud 5N1 in the low period after it.
+// Polls use the other notification values, with the header in the upper bytes.
+inline constexpr uint32_t K_SE_NOTIFY_BREAK = 0x11 << 8;   // break seen: get ready for keypad data
+inline constexpr uint32_t K_SE_NOTIFY_LOW = 0x12 << 8;     // low period started: read it
+inline constexpr uint32_t K_SE_NOTIFY_CANCEL = 0x13 << 8;  // no low period follows
+
+// How long the monitor task waits for the low period.  Longer than the main
+// task's own 535 ms wait for it.
+inline constexpr uint32_t K_SE_LOW_WAIT_MS = 600;
+
+// Wait for a key's first byte, then for each of its two repeats.  The first is
+// in about 7.7 ms after the low period starts, so the former 8 ms limit ran out
+// on some keys, which then came in at 4800 baud and spoiled the next one too.
+// Still well short of the reply to a poll that may follow.
+inline constexpr uint32_t K_SE_KEY_FIRST_WAIT_MS = 15;
+inline constexpr uint32_t K_SE_KEY_NEXT_WAIT_MS = 6;
+
 // ===========================================================================
 // Runtime tunables
 // ---------------------------------------------------------------------------

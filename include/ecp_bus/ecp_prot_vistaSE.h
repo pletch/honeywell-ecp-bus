@@ -17,8 +17,8 @@ Key differences from Vista20P:
   - Data is sent at 2400 baud, 5 data bits, 1 stop bit (no parity on the SE bus).
   - Multi-character payloads are split into individual single-byte packets and
     re-queued so that each character is sent in its own bus write window.
-  - The monitor task is synchronized via FreeRTOS task notifications (0x11 = break
-    detected, 0x12 = low period started) rather than relying on break detection alone.
+  - The monitor task is synchronized via FreeRTOS task notifications (the
+    K_SE_NOTIFY_ values) rather than relying on break detection alone.
   - 0xFA expander frames are 3 bytes (sequence, type, address) — shorter than the
     5-byte Vista20P format.
 
@@ -116,10 +116,8 @@ class VistaSE : public ProtocolBase<VistaSE> {
 
         // Notify the monitor task that a break has been detected so it can
         // prepare to switch baud rate and read SE keypad data.
-        if (this->vistabus_.monitor_rx_task_Handle != nullptr) {
-          uint32_t val = 0x11 << 8;
-          xTaskNotify(this->vistabus_.monitor_rx_task_Handle, val, eSetValueWithOverwrite);
-        }
+        notify_monitor_(K_SE_NOTIFY_BREAK);
+        bool low_started = false;
 
         if (this->vistabus_.rx_bus_high()) {
           int64_t high_start = esp_timer_get_time();
@@ -131,10 +129,8 @@ class VistaSE : public ProtocolBase<VistaSE> {
           xTaskNotifyStateClear(nullptr);
           if (xTaskNotifyWait(0, 0xFFFFFFFF, nullptr, pdMS_TO_TICKS(535)) == pdPASS) {
             // Notify monitor task that the low period has started.
-            if (this->vistabus_.monitor_rx_task_Handle != nullptr) {
-              uint32_t val = 0x12 << 8;
-              xTaskNotify(this->vistabus_.monitor_rx_task_Handle, val, eSetValueWithOverwrite);
-            }
+            notify_monitor_(K_SE_NOTIFY_LOW);
+            low_started = true;
 
             int64_t start = esp_timer_get_time();
             int64_t high_time = start - high_start;
@@ -243,6 +239,11 @@ class VistaSE : public ProtocolBase<VistaSE> {
           }
           gpio_isr_handler_remove(this->vistabus_.rx_pin);
         }
+
+        // The break was over before it was handled, or it never ended: no key
+        // window follows, so put the monitor back to reading replies.
+        if (!low_started)
+          notify_monitor_(K_SE_NOTIFY_CANCEL);
         break;
       }
       default:
@@ -253,12 +254,14 @@ class VistaSE : public ProtocolBase<VistaSE> {
 
   // Block until a task notification arrives from rx_tx_task.
   //
-  // Notification 0x11 → break detected: reconfigure the external UART for
-  //   2400 baud / 5-bit / 1-stop, wait for the 0x12 low-period notification,
-  //   then read up to 3 bytes of SE keypad data and enqueue them directly.
-  //   The UART is restored to 4800 baud afterwards.
-  // Other notifications → read one byte from the external UART at 4800 baud
-  //   and return it for the caller to dispatch.
+  // K_SE_NOTIFY_BREAK  → reconfigure the external UART for 2400 baud / 5-bit /
+  //   1-stop, wait for K_SE_NOTIFY_LOW, then read up to 3 bytes of SE keypad
+  //   data and enqueue them directly.  The UART is restored to 4800 afterwards.
+  // K_SE_NOTIFY_LOW    → the same, when it replaced a break notification this
+  //   task had not picked up yet.
+  // K_SE_NOTIFY_CANCEL → no key window follows; nothing to read.
+  // Anything else is a poll → read one byte from the external UART at 4800
+  //   baud and return it for the caller to dispatch.
   int monitor_task_sync_impl(uint8_t *buf, uint32_t &val) {
     ReceivedPacket rcvd_ext_pkt{};
     rcvd_ext_pkt.type = 1;
@@ -284,24 +287,40 @@ class VistaSE : public ProtocolBase<VistaSE> {
       return 0;
     }
 
-    if (static_cast<uint8_t>(val >> 8) == 0x11)  // break detected on main bus
-    {
+    if (val == K_SE_NOTIFY_CANCEL)
+      return 0;
+
+    if (val == K_SE_NOTIFY_BREAK || val == K_SE_NOTIFY_LOW) {
+      // Bytes left over from before the break would be read as the start of the
+      // next key.  Not when the low period has already begun: the key may be
+      // arriving.
+      if (val == K_SE_NOTIFY_BREAK)
+        drain_poll_requests_();
+
       this->vistabus_.set_baud_fast(this->vistabus_.ext_uart_num, false);
       uart_set_stop_bits(this->vistabus_.ext_uart_num, UART_STOP_BITS_1);
       uart_set_word_length(this->vistabus_.ext_uart_num, UART_DATA_5_BITS);
       buf[0] = 0;
-      memset(rcvd_ext_pkt.payload, '\0', sizeof(rcvd_ext_pkt.payload));
 
-      // Wait for the low-period-started notification before reading.
-      xTaskNotifyWait(0xFFFFFFFF, 0, &val, portMAX_DELAY);
-      if (static_cast<uint8_t>(val >> 8) == 0x12) {
+      // Wait for the low period before reading.  The main task always follows a
+      // break with LOW or CANCEL; the time limit is only a backstop.  A poll
+      // that ends the wait is kept, so that its reply is still read below.
+      while (val == K_SE_NOTIFY_BREAK) {
+        if (xTaskNotifyWait(0, 0xFFFFFFFF, &val, pdMS_TO_TICKS(K_SE_LOW_WAIT_MS)) != pdPASS)
+          val = K_SE_NOTIFY_CANCEL;
+      }
+
+      if (val == K_SE_NOTIFY_LOW) {
         rcvd_ext_pkt.source = 0xDD;  // VistaSE protocol keypad data
         // Read into a local 3-byte buffer, not the caller's: monitor_rx_task
         // passes a 1-byte array (it only ever needs one dispatch byte back),
         // so reading 3 bytes into it overran its stack frame.
         uint8_t se_buf[3] = {};
-        bytes = this->get_packet(&rcvd_ext_pkt, se_buf, 0, 3, this->vistabus_.ext_uart_num, pdMS_TO_TICKS(8),
-                                 sizeof(se_buf));  // minimum 4 ms for data to arrive
+        bytes = this->get_packet(&rcvd_ext_pkt, se_buf, 0, 1, this->vistabus_.ext_uart_num,
+                                 pdMS_TO_TICKS(K_SE_KEY_FIRST_WAIT_MS), sizeof(se_buf));
+        if (bytes == 1)
+          bytes += this->get_packet(&rcvd_ext_pkt, se_buf + 1, 1, 2, this->vistabus_.ext_uart_num,
+                                    pdMS_TO_TICKS(K_SE_KEY_NEXT_WAIT_MS), sizeof(se_buf) - 1);
       }
       uart_set_word_length(this->vistabus_.ext_uart_num, UART_DATA_8_BITS);
       uart_set_stop_bits(this->vistabus_.ext_uart_num, UART_STOP_BITS_2);
@@ -310,11 +329,12 @@ class VistaSE : public ProtocolBase<VistaSE> {
       if (bytes) {
         uart_flush(this->vistabus_.ext_uart_num);
         xQueueSend(this->vistabus_.receiveQueue, &rcvd_ext_pkt, pdMS_TO_TICKS(0));
-        bytes = 0;
       }
-    } else {
-      bytes = uart_read_bytes(this->vistabus_.ext_uart_num, buf, 1, pdMS_TO_TICKS(K_MONITOR_SYNC_READ_WAIT_MS));
+      if (val == K_SE_NOTIFY_LOW || val == K_SE_NOTIFY_CANCEL)
+        return 0;
     }
+
+    bytes = uart_read_bytes(this->vistabus_.ext_uart_num, buf, 1, pdMS_TO_TICKS(K_MONITOR_SYNC_READ_WAIT_MS));
     return bytes;
   }
 
@@ -394,6 +414,28 @@ class VistaSE : public ProtocolBase<VistaSE> {
   }
 
  private:
+  // Empty the monitor port, passing on only the poll requests: a device asks to
+  // be polled by sending a byte with just its own address bit clear.
+  void drain_poll_requests_() {
+    uint8_t value = 0;
+    for (int i = 0; i < 8 && uart_read_bytes(this->vistabus_.ext_uart_num, &value, 1, 0) == 1; i++) {
+      if (__builtin_popcount(value) != 7)
+        continue;
+      ReceivedPacket request{};
+      request.type = 1;
+      request.source = 0xDD;
+      request.payload[0] = static_cast<char>(value);
+      request.size = 1;
+      xQueueSend(this->vistabus_.receiveQueue, &request, 0);
+    }
+    uart_flush(this->vistabus_.ext_uart_num);
+  }
+
+  void notify_monitor_(uint32_t val) {
+    if (this->vistabus_.monitor_rx_task_Handle != nullptr)
+      xTaskNotify(this->vistabus_.monitor_rx_task_Handle, val, eSetValueWithOverwrite);
+  }
+
   // Translate a single ASCII keypad character to the SE 5-bit bus encoding and
   // write it to the UART.  Returns the result of uart_wait_tx_done.
   //
