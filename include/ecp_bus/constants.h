@@ -51,12 +51,15 @@ inline constexpr uint8_t K_UART_DELAY = 15;
 // Per-byte wait for the panel's yellow-wire echo of a device reply, read by
 // VistaECP::read_panel_echo_().  Both block rx_tx_task while waiting.
 //
-// After a normal F9 frame the echo lands ~24 ms after the frame; 30 ms is
-// the long-standing value.  After a zero-length F8/F9 frame it was logged
-// at 23-31 ms, so that gets more room.  The next frame followed 100 ms or
-// more later in every case seen, and when the device stays silent (as for
-// "F9 93 00") the whole wait is spent, so it must stay well short of that.
+// After an F9 status request the echo lands ~24 ms after the frame; 30 ms is
+// the long-standing value.  Other F9 frames with a body get no echo, so
+// dispatch_f9() does not wait after them.  After a zero-length F8/F9 frame
+// it was logged at 23-31 ms, so that gets more room.  The next frame followed
+// 100 ms or more later in every case seen, and when the device stays silent
+// (as for "F9 93 00") the whole wait is spent, so it must stay well short of
+// that.
 inline constexpr uint8_t K_F9_ECHO_WAIT_MS = 30;
+inline constexpr uint8_t K_F9_STATUS_REQUEST = 0x53;  // body type of the F9 frame the panel echoes
 inline constexpr uint8_t K_ZERO_LEN_ECHO_WAIT_MS = 50;
 
 // Wait for the panel's echo after an F6 poll to another device, counted

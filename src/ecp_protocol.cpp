@@ -794,7 +794,14 @@ void VistaECP::dispatch_f9() {
 
     xQueueSend(vistabus_.receiveQueue, &received_packet, pdMS_TO_TICKS(0));
 
-    if (received_packet.source == 0xF9) {
+    // Wait for an echo only where the panel sends one: after a status request
+    // (53) and after a zero-length frame.  It sends none after a report (48,
+    // 4E, 52, 58), and the wait then discards the break that ends the frame.
+    // That break is what arms the 6 ms mark timing in handle_uart_events(), so
+    // an FA/FB poll right behind the report had its 2400-baud first byte read
+    // at 4800 (FB as 9E, FA as 98) and went unanswered.
+    const bool expect_echo = want == 0 || static_cast<uint8_t>(received_packet.payload[3]) == K_F9_STATUS_REQUEST;
+    if (received_packet.source == 0xF9 && expect_echo) {
       // The echo of the LRR's reply.  Logged from the echo itself: the old
       // code logged data[1] whatever arrived, so a lone byte left the frame's
       // own checksum there to be reported as the echo ("F9 83 02 53 2F"
