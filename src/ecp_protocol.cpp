@@ -618,6 +618,21 @@ void VistaECP::dispatch_f7() {
   xQueueSend(vistabus_.receiveQueue, &received_packet, 0);
 }
 
+// Number of bytes after the third byte of an F8 frame, checksum included.
+//
+// For the status table sent to address 25 (19, 59, 99 or D9: the top two bits
+// are a sequence) it is the whole byte: "F8 59 10" + 16 bytes.  For a phone
+// module (4285 / 4286) it is only the upper half: "F8 20 30 C0 00 F8".  The
+// phone module examples are from esphome-vistaECP, not seen on our panels.
+static constexpr int f8_body_length(uint8_t address, uint8_t length) {
+  constexpr uint8_t k_addr_mask = 0x3F;
+  constexpr uint8_t k_phone_module = 0x20;
+  return (address & k_addr_mask) == k_phone_module ? length >> 4 : length;
+}
+static_assert(f8_body_length(0x59, 0x10) == 16 && f8_body_length(0x99, 0x1C) == 28 && f8_body_length(0x59, 0x00) == 0 &&
+                  f8_body_length(0x20, 0x30) == 3 && f8_body_length(0x20, 0x20) == 2,
+              "F8 body lengths");
+
 // 0xF8 — Zone-expander poll (or legacy program-mode data).
 //
 // Normal path (non-legacy-programmode):
@@ -651,7 +666,7 @@ void VistaECP::dispatch_f8() {
     if (rx_bytes == 2) {
       received_packet.payload[1] = data[0];  // expander address
       received_packet.payload[2] = data[1];  // body length
-      const int want = static_cast<int>(data[1]);
+      const int want = f8_body_length(data[0], data[1]);
 
       // A zero-length frame ("F8 59 00") ends at its third byte with no
       // checksum -- see dispatch_f9(), which gets the same frames.  Logged
@@ -669,13 +684,14 @@ void VistaECP::dispatch_f8() {
       if (f8_ok) {
         // Tagged only once the checksum passes, so the dispatcher can act
         // on the body (the zone-status record) without re-validating it.
-        // A failed frame keeps source 0 and is logged, as before.
         received_packet.source = 0xF8;
 
         // Forward to monitor task for expansion-bus correlation.
         uint32_t val = 0xF8 << 8 | received_packet.payload[1];
         if (vistabus_.monitor_rx_task_Handle != nullptr)
           xTaskNotify(vistabus_.monitor_rx_task_Handle, val, eSetValueWithOverwrite);
+      } else {
+        received_packet.source = 0xCF;  // checksum failure marker
       }
 
       xQueueSend(vistabus_.receiveQueue, &received_packet, pdMS_TO_TICKS(0));
