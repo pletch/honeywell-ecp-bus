@@ -17,14 +17,11 @@ enum class PacketType : uint8_t {
   CHKSUM_FAIL = 0xCF,
   AUI = 0xF2,
   KEYPAD_ACK = 0xF6,
-  // Not a bus header: marks the panel's echo of our keypad sequence byte,
-  // queued by dispatch_f6 so the dispatcher can advance that keypad's
-  // sequence.  Kept apart from KEYPAD_ACK (the F6 poll itself), whose
-  // payload[0] is the 0xF6 header, not an echo.
+  // Not a bus header: the panel's echo of our keypad sequence byte, queued by dispatch_f6() so that the dispatcher
+  // can advance that keypad's sequence.
   KEYPAD_ECHO = 0xE6,
-  // Not a bus header: a run of bytes from the panel that matched no frame type,
-  // one packet per run.  A run starting 9E or 98 is an FB or FA poll whose
-  // 2400-baud first byte was read at 4800.
+  // Not a bus header: a run of bytes from the panel that matched no frame type.  A run starting 9E or 98 is an FB or
+  // FA poll whose 2400-baud first byte was read at 4800.
   UNRECOGNIZED = 0xEE,
   KEYPAD = 0xF7,
   STATUS_TABLE = 0xF8,  // F8 status table pushed to the device at address 25

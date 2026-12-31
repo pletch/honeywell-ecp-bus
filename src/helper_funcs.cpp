@@ -9,9 +9,6 @@
 
 #include "ecp_bus/helper_funcs.h"
 
-// Sum bytes cbuf[start..len) and return true if the total is 0 modulo 256.
-// The ECP protocol appends a checksum byte such that the whole frame (data +
-// checksum) sums to exactly 0x00 mod 256, so a zero sum means the frame is valid.
 bool valid_chksum(const char *cbuf, int start, int len) {
   // Loop counter must be int: a uint8_t counter never reaches a len of 256
   // or more and would spin forever.
@@ -22,9 +19,6 @@ bool valid_chksum(const char *cbuf, int start, int len) {
   return (chksum % 256) == 0;
 }
 
-// Calculate a two's-complement checksum over cbuf[start..start+len).
-// ~sum + 1 produces the byte that, when appended to the frame, makes the
-// entire frame sum to 0x00 modulo 256.
 uint8_t calc_chksum_two(const char *cbuf, int start, int len) {
   // 'start' is honored: the loop previously began at 0 regardless, which was
   // harmless only because every caller passes start == 0.
@@ -36,14 +30,9 @@ uint8_t calc_chksum_two(const char *cbuf, int start, int len) {
   return chksum;
 }
 
-// Validate a frame whose final byte is a two's-complement checksum.
-// Sums the body bytes cbuf[start..len-1) and checks whether ~sum+1 equals
-// the stored checksum at cbuf[len-1].
 bool valid_chksum_two(const char *cbuf, int start, int len)  // 2's complement negation
 {
-  // Both sides are compared as uint8_t, so the result does not depend on
-  // whether 'char' is signed.  (The ESP-IDF GCCs, Xtensa and RISC-V alike,
-  // make it unsigned; a host build for unit tests would make it signed.)
+  // Compared as uint8_t so that the result does not depend on whether 'char' is signed.
   uint8_t sum = 0;
   for (int x = start; x < len - 1; x++) {
     sum += static_cast<uint8_t>(cbuf[x]);
@@ -51,9 +40,6 @@ bool valid_chksum_two(const char *cbuf, int start, int len)  // 2's complement n
   return static_cast<uint8_t>(~sum + 1) == static_cast<uint8_t>(cbuf[len - 1]);
 }
 
-// Return true if s is a non-empty string with no leading whitespace that can
-// be fully parsed as an integer in the given base.  strtol() sets *p to the
-// first character it could not convert; if *p == '\0' the entire string was valid.
 bool is_int(const std::string &s, int base) {
   if (s.empty() || std::isspace(s[0]))
     return false;
@@ -62,10 +48,6 @@ bool is_int(const std::string &s, int base) {
   return (*p == 0);
 }
 
-// Convert a 12-bit BCD value packed into an int to a plain decimal integer.
-// Bits [15:8] hold the hundreds digit, bits [7:4] hold the tens digit, and
-// bits [3:0] hold the units digit.
-// Example: n = 0x0042 → (0)*100 + (4)*10 + 2 = 42.
 int to_dec(int n) { return ((n >> 8) * 100) + (((n & 0xFF) >> 4) * 10) + (n & 0x0F); }
 
 // Parse a string as an integer in the given base.

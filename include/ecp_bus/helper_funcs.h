@@ -19,15 +19,10 @@
 #include "helper_structs.h"
 #include "helper_enums.h"
 
-// ECP bus checksum validation.
-// Sums bytes cbuf[start..len) and returns true if the result is divisible by
-// 256 (i.e. the sum wraps to 0x00 modulo 256).  The ECP protocol appends a
-// checksum byte such that the whole frame including the checksum sums to zero.
+// True if cbuf[start..len) sums to 0 modulo 256, as a frame with its checksum byte does.
 bool valid_chksum(const char *cbuf, int start, int len);
 
-// Compute a two's-complement checksum over cbuf[start..start+len).
-// Returns ~(sum of bytes) + 1, which when appended to a frame makes the full
-// frame sum to 0x00 modulo 256.
+// Two's-complement checksum over cbuf[start..start+len): the byte that makes the frame sum to 0.
 uint8_t calc_chksum_two(const char *cbuf, int start, int len);
 
 // Validate a frame whose last byte is a two's-complement checksum.
@@ -38,16 +33,12 @@ bool valid_chksum_two(const char *cbuf, int start, int len);
 // Rejects empty strings and strings with leading whitespace.
 bool is_int(const std::string &s, int base);
 
-// Convert a 12-bit BCD-encoded integer (stored as a plain int) to decimal.
-// Layout: bits [15:8] → hundreds digit, bits [7:4] → tens digit, bits [3:0] → units digit.
-// Example: 0x0123 → (1*100) + (2*10) + 3 = 123.
+// BCD to decimal, up to three digits: 0x0123 -> 123.
 int to_dec(int n);
 
 // Parse a string as an integer in the given base.
 // Returns 0 for empty or whitespace-only strings; otherwise equivalent to strtol().
 int to_int(const std::string &s, int base);
 
-// Return true if the first 'len' bytes of a1 and a2 are identical.
-// Equivalent to memcmp(a1, a2, len) == 0 but avoids a dependency on <string.h>
-// at call sites that only need equality (not ordering).
+// True if the first 'len' bytes of a1 and a2 are identical.
 bool are_equal(const char *a1, const char *a2, uint8_t len);

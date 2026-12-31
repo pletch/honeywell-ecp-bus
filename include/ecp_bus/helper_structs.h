@@ -14,10 +14,7 @@
 #include "freertos/task.h"
 #include "helper_enums.h"
 
-// Every member carries a default member initializer so that a plain
-// `ReceivedPacket p;` is fully initialized.  'size' in particular is consumed
-// directly as a memcpy length by VistaBus::read_packet(), so an indeterminate
-// value there is an unbounded stack write.
+// Every member has a default: 'size' is used as a copy length, so it must never be indeterminate.
 struct ReceivedPacket {
   int type{0};  // 0 = yellow wire, 1 = green wire
   int source{0};
@@ -45,20 +42,13 @@ struct DeviceMsg {
   int64_t time{0};
 };
 
-// Payload posted to rf_direct_queue by CC1101Receiver when a valid, non-duplicate,
-// non-heartbeat RF packet is decoded.  Consumed by VistaESPHome::rf_direct_task()
-// to publish zone state directly to Home Assistant without waiting for the ECP
-// panel round-trip (F1 poll → FA/FB exchange → packet dispatcher).
+// A sensor message decoded by the CC1101 receiver, for the direct path that publishes a zone without waiting for the
+// panel.
 struct RfDirectMsg {
   uint32_t serial;     // 20-bit Honeywell sensor serial number
   uint8_t ecp_status;  // status byte: loop bits [7,6,5,4], heartbeat [2], lowbat [0]
   int8_t rssi;         // CC1101 RSSI at time of decode (dBm); 0 if unavailable
 };
-
-// Note: EmulatedExpander is defined as a nested struct inside VistaBus
-// (vistabus.h) — the top-level definition that previously appeared here
-// was a duplicate and has been removed.  All code should use
-// VistaBus::EmulatedExpander.
 
 struct StatusFlags {
   uint8_t beeps{0};

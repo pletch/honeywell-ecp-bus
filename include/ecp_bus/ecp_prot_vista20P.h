@@ -7,24 +7,10 @@
 // Licensed under the GNU Lesser General Public License v2.1.
 // See COPYING.LESSER in the project root for details.
 
-/*
-Vista20P protocol implementation (Vista 15P / 20P panel family).
-
-Derived from ProtocolBase<Vista20P> via CRTP, this class supplies the panel-specific
-behavior for the modern ECP bus running at 4800 baud, even parity, 2 stop bits.
-
-Key characteristics:
-  - The panel signals an available keypad write window with a ~6 ms mark pulse on
-    the RX line.  The pulse duration is measured via GPIO interrupts to distinguish
-    the write window from the 2400 baud preamble used for F2/F8/F9 packets.
-  - Multiple keystroke packets for the same destination address are consolidated into
-    a single up-to-24-byte frame before transmission (reduces bus round-trips).
-  - 0xFA expander poll frames are 5 bytes: address, sequence, two flag bytes,
-    checksum.  Responses must be generated in-line (quick_decode_fa_impl) because
-    the panel's timing window is too tight to round-trip through the receive queue.
-
-Written by Tim Pletcher.
-*/
+// ECP protocol for the Vista 15P / 20P panels: 4800 baud 8E2, except that the first byte of an FA or FB poll is sent
+// at 2400 after a mark of about 6 ms.
+//
+// Written by Tim Pletcher.
 #pragma once
 
 #include "expander_map.h"
@@ -37,9 +23,10 @@ class Vista20P : public ProtocolBase<Vista20P> {
 
   bool legacy_protocol = false;
 
-  // Drain the send queue into pkt, consolidating entries for the same keypad
-  // address into a single payload (up to 24 bytes) to reduce bus traffic.
-  // Sequence numbers are iterated when consolidation collapses duplicate sends.
+  // Payloads go out whole on this bus; see VistaSE.
+  bool burst_pending() const { return false; }
+
+  // Load the next packet to send into pkt, merging queued keys for the same address into one frame of up to 24 bytes.
   void check_send_q_impl(SendPacket &pkt) {
     while (uxQueueMessagesWaiting(this->vistabus_.sendQueue)) {
       if (!req_to_send) {
@@ -52,23 +39,11 @@ class Vista20P : public ProtocolBase<Vista20P> {
         this->last_sequence_ = pkt.sequence;
         this->last_address_ = pkt.keypadaddress;
       } else {
-        // Peek at the next queued packet; if it targets the same keypad
-        // and the combined payload fits in 24 bytes, merge it in.
+        // Merge the next packet if it also holds keys for this address and fits.
         //
-        // Never merge a type-2 pulse, in either direction.  It carries no
-        // payload, so a merge would dequeue it and append zero bytes --
-        // silently consuming the F1 nudge without ever issuing it, leaving
-        // the device message to wait at least another K_PULSE_CYCLE_PERIOD
-        // for the next one.  Only same-keypadaddress packets merge, so
-        // this needs a colliding address to bite; requestF1() putting the
-        // nudge at the front of the queue makes it the packet peeked here
-        // every time, which is reason enough to be explicit.
-        //
-        // Only keys (type 1) merge, and only with keys.  With keys_from_aui
-        // they share one address with the AUI queries (type 0): a key
-        // appended to a query spoils it, and a query appended to a key would
-        // be translated as if typed ('C' becomes a function key).  Two
-        // queries in one frame are no better, so those don't merge either.
+        // Only keys (type 1) merge.  An address mark (type 2) has no payload, so merging would swallow it.  AUI
+        // queries (type 0) share the address with keys_from_aui: a key would spoil the query, and a query would be
+        // translated as if typed.
         SendPacket next_pkt;
         xQueuePeek(this->vistabus_.sendQueue, &next_pkt, pdMS_TO_TICKS(0));
         if (pkt.type == 1 && next_pkt.type == 1 && next_pkt.keypadaddress == pkt.keypadaddress &&
@@ -85,19 +60,13 @@ class Vista20P : public ProtocolBase<Vista20P> {
 
   // Wait for a UART event and return the number of bytes read into buf[0].
   //
-  // UART_DATA  — normal 4800 baud byte; read and return it.
-  // UART_BREAK — measure the mark-pulse width via GPIO edge interrupts:
-  //     ~6 ms  → panel opened a 2400 baud data window; switch baud rate,
-  //              flush the leading zero byte, read the packet header, restore.
-  //     no rising edge within 10 ms → panel opened the keypad write window;
-  //              mark the pulse and record the time for ACK tracking.
+  // A break starts one of two things, told apart by timing the low period on the RX pin:
+  //   about 6 ms: an FA or FB poll follows, its first byte at 2400 baud
+  //   no rising edge within 10 ms: the addressing window, where a waiting send marks its address
   int handle_uart_events_impl(const SendPacket &pkt_to_send, uint8_t *buf) {
     int bytes = 0;
     uart_event_t event{};
-    // The receive can time out (the panel's poll cycle is longer than some
-    // pulse periods).  Bail out rather than switching on an event that was
-    // never written: 'event' would hold stack garbage, which can match
-    // UART_BREAK and run the whole break-handling path on nothing.
+    // On a timeout 'event' was never written, and garbage could match UART_BREAK.
     if (xQueueReceive(this->vistabus_.uartevtQueue, (void *) &event, pdMS_TO_TICKS(K_PULSE_CYCLE_PERIOD)) != pdPASS)
       return 0;
 
@@ -130,16 +99,9 @@ class Vista20P : public ProtocolBase<Vista20P> {
                                       this->vistabus_.uartevtQueue);  // flush leading zero
                 this->vistabus_.set_baud_fast(false);
 
-                // Byte 0 of the frame arrives at 2400; bytes 1-4 at
-                // 4800.  The divider has to be back at 4800 before
-                // the panel clocks out byte 1 — about 208 us of
-                // margin — so the restore happens the moment the
-                // UART_DATA event lands, ahead of actually draining
-                // the byte.  The byte was fully sampled and copied
-                // into the driver's ring buffer before the event was
-                // posted, so reading it after the divider changes is
-                // safe; holding 2400 across the read only widened the
-                // window for nothing.
+                // The first byte comes at 2400 and the rest at 4800, with about one bit time (208 us) to switch.  So
+                // restore the rate as soon as the event lands: the byte is already in the driver's buffer and can be
+                // read afterward.
                 uart_event_t pre_evt{};
                 bytes = 0;
 
@@ -177,49 +139,15 @@ class Vista20P : public ProtocolBase<Vista20P> {
     return bytes;
   }
 
-  // Wait for rx_tx_task to say what the panel just asked for, then read the
-  // addressed device's reply off the green wire.
+  // Wait for rx_tx_task to say what the panel polled, then read the first byte of the reply from green.
   //
-  // Notification first, mirroring VistaSE::monitor_task_sync_impl.  The previous
-  // order was inverted -- read a byte, then go looking for the context it
-  // belonged to -- and a byte whose notification had already been overwritten
-  // cost the full wait before being dispatched blind.  Once this task fell
-  // behind, every stale byte still in the driver's ring paid that price in turn,
-  // so the backlog drained slower than a busy bus refilled it.  That is the
-  // green-wire desync seen after a boot-time stall: a long run of single bytes
-  // logged one per timeout period, and a length byte read from the middle of a
-  // frame large enough to trip the get_packet() capacity clamp.
-  //
-  // Nothing is lost by waiting for the notification first.  The green-wire UART
-  // buffers whatever arrives regardless, so the notification governs only *when*
-  // this task drains, never *whether* it does.  A notification carrying no
-  // recognized header still falls through to a read, exactly as the SE path
-  // does: the notification is a clock, not a filter.
-  //
-  // Costs one green byte per notification for traffic that matches no header
-  // (dispatch_debug).  Notifications arrive several times a second from the F6 /
-  // F8 / F9 / FA / FB dispatchers, so a backlog still clears far faster than the
-  // one-byte-per-timeout crawl it replaces.
+  // The notification comes first because a byte means nothing without its poll.  The UART buffers the reply
+  // meanwhile, so nothing is lost.
   int monitor_task_sync_impl(uint8_t *buf, uint32_t &val) {
-    // Bounded rather than portMAX_DELAY: monitor_rx_task can only observe
-    // stop_requested between calls, and VistaBus::stop() can no longer wake
-    // this task with a green-wire byte now that it parks on a notification
-    // instead of a read.  See K_MONITOR_SYNC_NOTIFY_WAIT_MS.
+    // Bounded, so that the task sees a stop request; see K_MONITOR_SYNC_NOTIFY_WAIT_MS.
     if (xTaskNotifyWait(0xFFFFFFFF, 0xFFFFFFFF, &val, pdMS_TO_TICKS(K_MONITOR_SYNC_NOTIFY_WAIT_MS)) != pdPASS) {
-      // No poll dispatched for half a second, so nothing is in flight and
-      // anything still buffered here is orphaned -- a green-wire reply whose
-      // yellow-wire poll never produced a notification.  Every dispatcher
-      // notifies only once the poll's checksum validates (and dispatchF6
-      // only for a non-zero address), so a corrupted poll leaves its reply
-      // behind with no context to pair it with.
-      //
-      // That matters because each notification now consumes exactly one
-      // message: an extra one left in the ring offsets every read after it
-      // by one exchange, permanently.  The old read-first order shed such
-      // strays by consuming them blind through dispatch_debug; this is the
-      // equivalent, done at the one moment it is provably safe.  On a busy
-      // bus the timeout never fires, so this costs nothing in normal
-      // operation.
+      // No poll for half a second, so anything still buffered is an orphan: the reply to a poll that arrived
+      // corrupted.  Each notification reads one reply, so an orphan would offset every read after it.
       uart_flush(this->vistabus_.ext_uart_num);
       return 0;
     }
@@ -227,14 +155,9 @@ class Vista20P : public ProtocolBase<Vista20P> {
     return uart_read_bytes(this->vistabus_.ext_uart_num, buf, 1, pdMS_TO_TICKS(K_MONITOR_SYNC_READ_WAIT_MS));
   }
 
-  // Respond to a 0xFA expander poll in-line for timing.
-  //
-  // The panel's response window is too narrow to round-trip through the receive
-  // queue.  Handled types:
-  //   0xF1 — zone-state request: dequeue one DeviceMsg and reply with current
-  //           zone state encoded as address/sequence/zone-bits/checksum.
-  //   0xF7 — status/supervision poll: reply with the stored zone-status bits
-  //           (open/closed) and per-zone EOL supervision bits.
+  // Answer an FA poll as an emulated expander, inside the panel's reply window.
+  //   F1: zone report for the message at the head of deviceMsgQueue
+  //   F7: status reply with the open/closed and supervision bits
   void quick_decode_fa_impl(const char *cbuf) {
     char type = cbuf[4];
     char seq = cbuf[3];
@@ -249,17 +172,8 @@ class Vista20P : public ProtocolBase<Vista20P> {
       VistaBus::EmulatedExpander *expander = vistabus_.get_expander(address);
       if (expander != nullptr) {
         if (type == 0xF1) {
-          // Zone-state request: consume one pending DeviceMsg and reply.
-          //
-          // Blocking wait: the panel must be given time to respond
-          // within this exchange.  In normal operation it returns
-          // immediately — this is the grant for a nudge we requested,
-          // and rx_tx_task only nudges when the queue is already
-          // non-empty (see the deviceMsgQueue notes in vista_bus.h).
-          //
-          // Only reply if a message was actually dequeued: on a timeout,
-          // DeviceMsg's member initializers would otherwise produce a
-          // well-formed but meaningless zone-0 / no-fault frame.
+          // The panel sends F1 only in answer to a nudge of ours, so a message is waiting; the timeout is insurance.
+          // Reply only if one was dequeued: the defaults make a valid frame for zone 0.
           DeviceMsg exp_msg{};
           if (xQueueReceive(vistabus_.deviceMsgQueue, &exp_msg, pdMS_TO_TICKS(25)) == pdPASS) {
             lcbuf[0] = address;
@@ -283,9 +197,7 @@ class Vista20P : public ProtocolBase<Vista20P> {
     }
   }
 
-  // Read the remainder of a 0xFA expander poll frame, validate its checksum,
-  // notify the monitor task of the packet type, and trigger an in-line expander
-  // response if EXP emulation is active.  Always enqueues a ReceivedPacket.
+  // Read the rest of an FA poll, tell the monitor task about it and answer it if the expander is emulated.
   void dispatch_fa_impl() {
     uint8_t data[K_FA_MESSAGE_LENGTH + 1];
     ReceivedPacket received_packet{};

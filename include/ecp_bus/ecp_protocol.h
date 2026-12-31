@@ -9,23 +9,15 @@
 
 #pragma once
 
-/*
- * VistaECP — base class for Ademco ECP (Extended Communications Protocol) wire-format handling.
- *
- * The ECP bus uses a master-slave polling model: the panel broadcasts a "poll" frame every
- * ~250 ms, identifying one keypad address at a time.  A device that has data to send must
- * first assert a "pulse mark" on the bus during the poll window to claim a transmit slot,
- * then wait for the panel to respond with an F6 ACK before sending the actual payload.
- *
- * This class implements:
- *   - The ISR glue needed to synchronize the pulse-mark timing with the panel's poll clock.
- *   - Low-level helpers for assembling / disassembling ECP frames.
- *   - Dispatch handlers for each panel command type (0xF2–0xFB).
- *   - Extension dispatch handlers that read the same data from the monitor UART.
- *
- * Concrete subclasses (Vista20P, VistaSE) provide handle_UART_events(), check_send_Q(),
- * monitor_task_sync(), and dispatchFA() which depend on panel-model-specific details.
- */
+// Base class for handling the ECP wire format.
+//
+// The panel is the bus master and polls one address at a time.  A device with something to send first marks its
+// address in the addressing window (mark_pulse_()), then sends when the panel polls it with F6.
+//
+// This class builds and reads the frames.  dispatch_f2() to dispatch_fe() handle what the panel sends on yellow;
+// dispatch_ext_f6() to dispatch_ext_fb() handle what other devices send on green, heard by the monitor UART.
+// Vista20P and VistaSE add the timing and formats that differ between panels: check_send_q(), handle_uart_events(),
+// monitor_task_sync(), dispatch_fa().
 
 #include "helper_structs.h"
 #include "helper_funcs.h"
@@ -36,48 +28,36 @@ class VistaECP {
  public:
   VistaECP(VistaBus &vistabus);
 
-  // --- Transmit state flags ---
-  // pulse_mark_time  – esp_timer timestamp at which the last pulse mark was sent.
-  //                    Used by track_write_attempts() to detect a missed ACK.
+  // When the last address mark was sent; track_write_attempts() uses it to spot a missing answer.
   int64_t pulse_mark_time = 0;
 
   // pulse_marked – true once mark_pulse() has asserted the address pulse on the bus.
   //               Cleared when the panel's F6 ACK is received or after 10 failures.
   bool pulse_marked = false;
 
-  // req_to_send  – true when an outgoing SendPacket is armed and waiting for an F6
-  //               ACK window.  Cleared by dispatchF6() on successful ACK or by
-  //               track_write_attempts() after too many failures.
+  // A packet is loaded and waiting to go out.  Cleared when the panel acknowledges it, or when track_write_attempts()
+  // gives up.
   bool req_to_send = false;
 
   // is_2400      – true when the subclass has detected a 2400-series panel (uses
   //               additional 0xFA / 0xFB message types).
   bool is_2400 = false;
 
-  // legacy_programmode – true when the panel is currently in program mode (SE-series).
-  //                      Changes the F8 decode path to receive the single 33-byte status packet
-  //                      used in program mode instead of the normal 4-byte parts.
+  // SE panels: the panel is in program mode, where F8 carries a 33-byte block.
   bool legacy_programmode = false;
 
   // --- Frame assembly helpers ---
 
-  // Read up to 'len' bytes from the UART event queue (blocking for up to 'timeout'
-  // ms per byte), then append them to received_packet starting at 'start'.
-  // 'rxbuf_cap' is the capacity of rxbuf; 'len' is clamped to it so a panel-
-  // supplied length byte cannot overrun the caller's buffer.  Pass sizeof(rxbuf).
-  // Returns the number of bytes actually read.
+  // Read up to 'len' bytes through the UART event queue (up to 'timeout' for each) and store them at 'start' in the
+  // packet.  'rxbuf_cap' is the size of rxbuf; 'len' is clamped to it.  Returns the number read.
   int get_packet_event(struct ReceivedPacket *received_packet, uint8_t *rxbuf, int start, int len, uart_port_t uart_num,
                        int timeout, QueueHandle_t queue, int rxbuf_cap);
 
-  // Blocking variant that calls uart_read_bytes() directly (no event queue).
-  // Used when the UART event queue is not available (monitor port, extension decodes).
-  // 'rxbuf_cap' has the same meaning as in get_packet_event().
+  // The same with blocking reads, for the monitor UART, which has no event queue.
   int get_packet(struct ReceivedPacket *received_packet, uint8_t *rxbuf, int start, int len, uart_port_t uart_num,
                  int timeout, int rxbuf_cap);
 
-  // Encode a SendPacket into ECP wire format and write it to the UART.
-  // Prepends the sequence number and length byte, translates ASCII key codes
-  // to ECP numeric values (if type==1), and appends a two's-complement checksum.
+  // Encode a packet as an ECP frame (see the .cpp) and write it to the UART.
   int keypad_write(uart_port_t uart_n, const SendPacket &pkt_to_send);
 
   // Drain the UART event queue into rxbuf, reading at most 'len' bytes.
@@ -86,37 +66,25 @@ class VistaECP {
 
   // --- Primary UART dispatch handlers (called from VistaBus::rx_tx_task) ---
 
-  // 0xF2 — Keypad poll.  Reads the length byte and full payload, validates the
-  //        checksum, and enqueues a ReceivedPacket (source 0xF2 or 0xCF on error).
+  // 0xF2: panel message to a touchscreen (AUI).  A bad checksum gives source 0xCF.
   void dispatch_f2();
 
-  // 0xF6 — Keypad address ACK / poll response.
-  //        If the ACK address matches our keypad address and req_to_send is set,
-  //        transmits the pending payload via keypad_write() and waits for the
-  //        panel's echo/ACK byte.  Otherwise drains the trailing bytes silently.
+  // 0xF6: keypad or AUI poll.  Sends the waiting packet if the address is ours.
   void dispatch_f6(const SendPacket &pkt_to_send);
 
-  // 0xF7 — Long-Range Radio (LRR) packet.  Fixed-length frame; checksum validated.
+  // 0xF7: keypad display and status.
   void dispatch_f7();
 
-  // 0xF8 — Unknown purpose in normal mode.  In legacy program mode, carries status
-  //        data as a single 33-byte packet rather than the 4-byte parts used otherwise.
-  //        Reads the two-byte header (address + length), then the body, validates
-  //        the checksum, and notifies the monitor task if active.
+  // 0xF8: status table (address 25) or phone module traffic; in SE program mode, a 33-byte block.
   void dispatch_f8();
 
-  // 0xF9 — RF receiver poll.  Same header structure as F8.  When LRR emulation
-  //        is enabled, quick_decodeF9() sends a hardware-timed response directly.
+  // 0xF9: poll of the long-range radio, answered inline when we emulate it.
   void dispatch_f9();
 
-  // 0xFB — RF receiver data / supervision packet (2400-series panels).
-  //        When RF emulation is active, quick_decodeFB() replies inline to meet
-  //        the panel's strict timing window.
+  // 0xFB: RF receiver poll, answered inline when we emulate the receiver.
   void dispatch_fb();
 
-  // SE-series legacy status packet.  Temporarily switches the UART to 2400 baud
-  // to collect the 4-byte body, then restores 4800 baud.  Sets legacy_programmode
-  // from the data byte if applicable.
+  // SE status packet: 4 bytes read at 2400 baud.  Sets legacy_programmode.
   void dispatch_legacy_status_packet(uint8_t header);
 
   // 0xFE — sent when a hardwired zone is added or deleted in zone programming.
@@ -127,54 +95,44 @@ class VistaECP {
   // counts inside a run: the panel ends every frame with one.
   void note_unrecognized_byte(uint8_t b);
 
-  // Queue the collected run as one UNRECOGNIZED packet, once the bus has been
-  // quiet for K_UNRECOGNIZED_GAP_US, or right away if 'force' is set (a known
-  // header follows, and the packets should stay in order).
+  // Queue the collected run as one UNRECOGNIZED packet once the bus has been quiet for K_UNRECOGNIZED_GAP_US, or at
+  // once with 'force', when a known header follows.
   void flush_unrecognized(bool force);
 
   // Enqueue a single-byte debug packet so the application can log unknown headers.
   // 'type' distinguishes primary (0) vs. monitor (1) UART source.
   void dispatch_debug(uint8_t header, uint8_t type);
 
-  // Called every loop iteration from rx_tx_task.  Increments ack_failures if a
-  // pulse mark was sent more than 1.2 s ago without receiving an F6 ACK.
-  // Abandons the send after 10 consecutive failures.
+  // Called on every loop of rx_tx_task: retries an unanswered address mark, and drops the send after 10 misses.
   void track_write_attempts();
 
-  // --- Monitor UART extension dispatch handlers (called from VistaBus::monitor_rx_task) ---
-  // These read the same packet types from the expansion (TX/green) wire via the
-  // secondary UART.  'val' carries the header bytes accumulated by monitor_task_sync();
-  // 'header' is the most recently received byte (may need alignment correction).
+  // --- Monitor UART handlers, called from monitor_rx_task ---
+  // 'val' is the context word from rx_tx_task: the header, address and type of the poll.  'header' is the first byte
+  // read from green.
 
-  // 0xF6 extension: keypad-to-panel payload from an expander.
+  // 0xF6: keypad or AUI reply.
   void dispatch_ext_f6(uint32_t val, uint8_t header);
 
-  // 0xF8 extension: unknown purpose (debug log only).
+  // 0xF8: reply of the RIS device or phone module (debug log only).
   void dispatch_ext_f8(uint32_t val, uint8_t header);
 
-  // 0xF9 extension: RF receiver response read from the expansion bus.
+  // 0xF9: LRR reply.
   void dispatch_ext_f9(uint32_t val, uint8_t header);
 
-  // 0xFA extension: zone-expander or RF data from 2400-series expansion bus.
-  //                 'legacy' selects the address decode path.
+  // 0xFA: zone expander reply.  'legacy' selects the SE expander address.
   void dispatch_ext_fa(uint32_t val, uint8_t header, bool legacy);
 
-  // 0xFB extension: RF zone message or poll response from expansion bus.
+  // 0xFB: RF receiver reply.
   void dispatch_ext_fb(uint32_t val, uint8_t header);
 
  protected:
   VistaBus &vistabus_;  // Back-reference to the owning bus for UART / queue access.
   static constexpr const char *TAG = "vista-ecp";
 
-  // Send the ECP address pulse mark for 'address' on 'uartNum'.
-  // The pulse consists of 1–3 bytes whose bits encode the address as a one-hot
-  // bitmask (active-low).  GPIO edge interrupts on the RX pin are used via
-  // xTaskNotifyWait() to synchronize each byte with the panel's clock edges.
+  // Mark 'address' in the panel's addressing window; see the .cpp for the format and timing.
   void mark_pulse_(int uart_num, uint8_t address);
 
-  // GPIO ISR handler — fires on any edge of the RX pin.
-  // Reads the current GPIO level and sends it to the waiting task via
-  // xTaskNotifyFromISR() so mark_pulse() can gate each pulse byte precisely.
+  // Wakes the waiting task on an edge of the RX pin.
   static void IRAM_ATTR gpio_isr_handler(void *args);
 
   // ESP timer ISR handler — fires when the transmit-window timer expires.
@@ -187,10 +145,7 @@ class VistaECP {
   void quick_decode_f9_(const char *cbuf);
   int read_panel_echo_(int timeout_ms);
 
-  // Timing-sensitive inline response to an FB poll when RF emulation is active.
-  // Pulls the pending RF message from deviceMsgQueue and encodes the reply.
-  // Non-blocking: the poll is the panel's grant for a nudge we requested, so
-  // the message is already queued.  See deviceMsgQueue notes in vista_bus.h.
+  // Answer an FB poll as the emulated RF receiver, inside the panel's reply window.
   void quick_decode_fb_(const char *cbuf);
 
   // Run of unrecognized bytes in progress; touched by rx_tx_task only.

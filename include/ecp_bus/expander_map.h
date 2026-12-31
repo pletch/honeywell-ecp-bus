@@ -63,9 +63,8 @@ constexpr uint8_t expander_address_from_poll_bit(uint8_t poll_bit) {
   return 0;
 }
 
-// First byte of an expander's answer to an F7 status poll: F0 normally, F4 while
-// the module's own tamper is open.  Seen on a real 4219; a real 4229 sent F0.
-// The byte does not name the expander.
+// First byte of an expander's answer to an F7 poll: F0, or F4 while the module's own tamper is open.  It does not
+// name the expander.
 constexpr bool is_expander_status_start(uint8_t value) { return value == 0xF0 || value == 0xF4; }
 
 // A zone's bit within its expander's status bytes: first zone of the block

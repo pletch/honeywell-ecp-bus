@@ -24,23 +24,15 @@
 #include "driver/rmt_rx.h"
 #endif
 
-// ---------------------------------------------------------------------------
-// Construction / destruction
-// ---------------------------------------------------------------------------
+// --- Construction / destruction ---
 
 VistaBus::VistaBus() {
-  // Instantiate the correct protocol handler for this build.
-  // The protocol object is given a back-reference to this VistaBus so it
-  // can access the queues and GPIO information it needs.
 #ifndef LEGACY_SE_PROTOCOL
   vprotocol_ = std::make_unique<Vista20P>(*this);
 #else
   vprotocol_ = std::make_unique<VistaSE>(*this);
 #endif
 
-  // Pre-allocate the inter-task queues so they are ready before begin() is
-  // called.  Queue depths are chosen to hold a small burst without blocking
-  // the real-time UART task.
   this->receiveQueue = xQueueCreate(K_RECEIVE_QUEUE_DEPTH, sizeof(ReceivedPacket));    // app reads decoded frames here
   this->sendQueue = xQueueCreate(K_SEND_QUEUE_DEPTH, sizeof(SendPacket));              // app posts commands here
   this->deviceMsgQueue = xQueueCreate(K_DEVICE_MSG_QUEUE_DEPTH, sizeof(DeviceMsg));    // expander/RF notifications
@@ -67,15 +59,9 @@ VistaBus::~VistaBus() {
   vQueueDelete(this->deviceMsgQueue);
   if (this->rf_direct_queue != nullptr)
     vQueueDelete(this->rf_direct_queue);
-
-  // vprotocol_ is a unique_ptr: it is destroyed automatically after this body
-  // returns.  stop() above has already shut down the task that uses it, so the
-  // handler is still valid throughout this destructor.
 }
 
-// ---------------------------------------------------------------------------
-// begin() / stop()
-// ---------------------------------------------------------------------------
+// --- begin() / stop() ---
 
 void VistaBus::begin(int uartnum, int rxpin, int txpin, int extuartnum, int monitorpin) {
   this->uart_num = static_cast<uart_port_t>(uartnum);
@@ -94,25 +80,15 @@ void VistaBus::begin(int uartnum, int rxpin, int txpin, int extuartnum, int moni
   // Initialize the primary UART for bidirectional ECP keypad traffic.
   init_uart_(this->uart_num, this->rx_pin, this->tx_pin_, this->invert_rx_);
 
-  // The primary RX/TX task runs at the highest possible FreeRTOS priority so
-  // it can respond to panel poll cycles without being pre-empted.
-  //
-  // Deliberately NOT pinned.  Pinning it to core 1 was tried and made frame
-  // corruption dramatically worse: the UART driver's interrupt is installed by
-  // init_uart() above, which runs on the caller's core (core 0), so pinning the
-  // consumer to core 1 put a cross-core wakeup on the path of every single UART
-  // event.  Leaving the task unpinned lets the scheduler keep it with its
-  // interrupt.  Do not "optimize" this without measuring frame failure rate.
-  // Capture the register image of each ECP line rate now, while nothing is
-  // time-critical, so the preamble handler can switch rates with two stores.
+  // Highest priority, to answer the panel's polls in time.  Not pinned on purpose: the UART interrupt runs on the
+  // caller's core, and pinning this task to the other core made frame corruption much worse.
+  // Resolve the UART clock now, while nothing is time-critical, so that baud switches are quick.
   cache_baud_clock();
 
   xTaskCreate(rx_tx_task_start, "uart_rx_tx_task", K_UART_RX_TX_TASK_STACK_SIZE, (void *) this,
               configMAX_PRIORITIES - 1, &this->rx_tx_task_Handle);
 
-  // The optional monitor UART listens on the expansion bus (TX / green wire)
-  // to capture RF receiver and wireless sensor data.  It runs at a lower
-  // priority because it is receive-only and not timing-critical.
+  // Optional monitor UART on the green wire, for what other devices send.  Lower priority: it only receives.
   if (this->monitor_pin_ != -1) {
     // tx_pin == -1 tells init_uart to install in RX-only mode.
     init_uart_(this->ext_uart_num, this->monitor_pin_, static_cast<gpio_num_t>(-1), this->invert_monitor_);
@@ -124,14 +100,8 @@ void VistaBus::begin(int uartnum, int rxpin, int txpin, int extuartnum, int moni
 bool VistaBus::stop() {
   this->stop_requested_ = true;
 
-  // Wake monitor_rx_task so it can observe stop_requested.  Where it is parked
-  // depends on the protocol: the SE handler blocks on a task notification, and
-  // the Vista20P handler now does the same, while both fall back to a read on
-  // ext_uart_num.  Notify it directly and also write a byte on uart_num -- the
-  // ECP bus wires tx_pin (uart_num's output) and monitor_pin (ext_uart_num's
-  // input) to the same shared green wire, so the write unblocks a parked read.
-  // Either path is enough on its own; sending both keeps this independent of
-  // which protocol handler is compiled in.
+  // Wake monitor_rx_task so it sees stop_requested_.  It waits on a task notification or on a read of ext_uart_num;
+  // the notification ends the first, and a byte sent on green, which it hears, ends the second.
   char tmp[1] = {static_cast<char>(0xFF)};
   while (monitor_rx_task_Handle != nullptr) {
     TaskHandle_t mon = monitor_rx_task_Handle;
@@ -158,9 +128,7 @@ bool VistaBus::stop() {
   return true;
 }
 
-// ---------------------------------------------------------------------------
-// Application-facing write helpers
-// ---------------------------------------------------------------------------
+// --- Application-facing write helpers ---
 
 // Queue a keypad command for the rx_tx_task to transmit.
 // type == 1 → the protocol layer will encode the payload before sending.
@@ -198,16 +166,15 @@ void VistaBus::wake_receiver() {
 }
 
 bool VistaBus::send_pending() const {
-  return uxQueueMessagesWaiting(sendQueue) > 0 || (vprotocol_ != nullptr && vprotocol_->req_to_send);
+  return uxQueueMessagesWaiting(sendQueue) > 0 ||
+         (vprotocol_ != nullptr && (vprotocol_->req_to_send || vprotocol_->burst_pending()));
 }
 
 bool VistaBus::connected() const { return this->panel_connected_; }
 
 void VistaBus::emulate_lrr(bool enabled) { LRRemulation = enabled; }
 
-// ---------------------------------------------------------------------------
-// ECP_BUS_DEBUG_PULSE helper — captures raw keybus pulse timings via the RMT peripheral
-// ---------------------------------------------------------------------------
+// --- ECP_BUS_DEBUG_PULSE helper — captures raw keybus pulse timings via the RMT peripheral ---
 
 #ifdef ECP_BUS_DEBUG_PULSE
 // ISR callback: fires when the RMT receiver has finished capturing a symbol
@@ -219,9 +186,7 @@ static bool rmt_rx_done_callback(rmt_channel_handle_t channel, const rmt_rx_done
   return high_task_wakeup == pdTRUE;
 }
 
-// Capture one burst of RMT symbols on rx_pin and log the low/high durations
-// in microseconds.  Resolution is 1 MHz (1 µs per tick).  The input is
-// inverted to match the UART's RX inversion (see set_line_inversion()).
+// Capture one burst on rx_pin and log the low and high durations in microseconds.
 void VistaBus::capture_pulse_pattern_(gpio_num_t rx_pin) {
   rmt_channel_handle_t rx_chan = nullptr;
   rmt_rx_channel_config_t rx_chan_config = {.gpio_num = rx_pin,
@@ -262,23 +227,15 @@ void VistaBus::capture_pulse_pattern_(gpio_num_t rx_pin) {
 }
 #endif
 
-// ---------------------------------------------------------------------------
-// read_packet — application-facing receive
-// ---------------------------------------------------------------------------
+// --- read_packet — application-facing receive ---
 
-// Dequeue one decoded panel packet and unpack it into the caller's buffers.
-// Returns false if no packet was available (non-blocking) or if the queue
-// receive failed (blocking path should not return false unless reset).
 bool VistaBus::read_packet(char *data, int &len, int &type, int &src, bool with_delay) {
   ReceivedPacket pkt{};
   const bool result = with_delay ? xQueueReceive(this->receiveQueue, &pkt, portMAX_DELAY) == pdPASS
                                  : xQueueReceive(this->receiveQueue, &pkt, 0) == pdPASS;
 
   if (result) {
-    // Clamp defensively: pkt.size is an int written by a dozen dispatch
-    // handlers, and a negative or oversized value here would become an
-    // unbounded write into the caller's buffer.  Callers pass a buffer at
-    // least as large as ReceivedPacket::payload.
+    // Clamp: a bad size would write past the caller's buffer, which is at least as large as the payload.
     int n = pkt.size;
     if (n < 0)
       n = 0;
@@ -294,16 +251,10 @@ bool VistaBus::read_packet(char *data, int &len, int &type, int &src, bool with_
   return false;
 }
 
-// ---------------------------------------------------------------------------
-// init_uart — hardware UART configuration for ECP-bus operation
-// ---------------------------------------------------------------------------
+// --- init_uart — hardware UART configuration for ECP-bus operation ---
 
-// The Ademco ECP keybus runs at 4800 baud, 8 data bits, even parity, 2 stop
-// bits.  The bus wires carry the UART signal inverted, so an interface whose
-// receive path follows the wire needs RX inverted in the UART peripheral
-// (invert_rx); one whose receive path already inverts does not.  TX is always
-// inverted, which keeps the line driver off while the UART idles.
-// When tx_pin == -1 the port is RX-only (no event queue, no TX inversion).
+// ECP runs at 4800 baud 8E2.  TX is always inverted, which keeps the line driver off while the UART idles; RX depends
+// on the interface (invert_rx).  tx_pin == -1 makes the port receive-only.
 void VistaBus::init_uart_(uart_port_t u_n, gpio_num_t rx_pin, gpio_num_t tx_pin, bool invert_rx) {
   const uart_config_t uart_config = {.baud_rate = static_cast<int>(K_ECP_BAUD_STANDARD),
                                      .data_bits = UART_DATA_8_BITS,
@@ -314,20 +265,11 @@ void VistaBus::init_uart_(uart_port_t u_n, gpio_num_t rx_pin, gpio_num_t tx_pin,
                                      .source_clk = UART_SCLK_DEFAULT,
                                      .flags = {}};
 
-  // ESP_INTR_FLAG_IRAM keeps the UART ISR resident in IRAM so it still runs
-  // while the flash cache is disabled by an SPI flash write.  Without it the
-  // handler is masked for the whole of an NVS commit -- tens of milliseconds,
-  // or better than ten byte times at 4800 baud -- during which no UART events
-  // are posted and an in-progress frame read times out and returns short.
-  //
-  // Requires CONFIG_UART_ISR_IN_IRAM; uart_driver_install() returns
-  // ESP_ERR_INVALID_ARG otherwise.  The component's __init__.py sets that
-  // sdkconfig option, so the two cannot drift apart.
+  // Keep the UART ISR running while an SPI flash write disables the cache; without this an NVS commit masks it for
+  // tens of ms and a frame in progress is cut short.  Needs CONFIG_UART_ISR_IN_IRAM, which __init__.py sets.
   const int intr_alloc_flags = ESP_INTR_FLAG_IRAM;
 
-  // RX-only mode: install without a TX buffer or event queue.
-  // Full duplex mode: install with an event queue so the task can react to
-  // UART_DATA and UART_BREAK events from the ISR.
+  // The receive-only port has no TX buffer and no event queue.
   if (static_cast<int>(tx_pin) == -1) {
     ESP_ERROR_CHECK(uart_driver_install(u_n, K_RX_BUF_SIZE + 8, 0, 0, nullptr, intr_alloc_flags));
   } else {
@@ -342,9 +284,6 @@ void VistaBus::init_uart_(uart_port_t u_n, gpio_num_t rx_pin, gpio_num_t tx_pin,
   // the inter-byte gap detection used to delimit ECP frames.
   ESP_ERROR_CHECK(uart_set_rx_timeout(u_n, 2));
 
-  // Fire the TX-empty interrupt as soon as the FIFO has one byte of headroom,
-  // giving the protocol handler the earliest possible notification that the
-  // bus is free to transmit again.
   ESP_ERROR_CHECK(uart_set_tx_empty_threshold(u_n, 1));
   ESP_ERROR_CHECK(uart_enable_rx_intr(u_n));
 
@@ -361,24 +300,11 @@ void VistaBus::init_uart_(uart_port_t u_n, gpio_num_t rx_pin, gpio_num_t tx_pin,
   }
 }
 
-// Resolve the UART source-clock frequency once, so set_baud_fast() does not have
-// to on every switch.
+// Look up the UART source clock once, so that set_baud_fast() need not: that lookup is the slow part of
+// uart_set_baudrate().  Both rates are first tried through the driver, which proves them and leaves the port at 4800.
 //
-// That lookup -- esp_clk_tree_src_get_freq_hz() -- is the expensive part of
-// uart_set_baudrate(); the register writes never were.  With the frequency
-// cached, uart_ll_set_baudrate() does the rest, which keeps every per-target
-// detail (where the prescaler lives, whether the divider needs a sync handshake)
-// inside the HAL rather than in this component.
-//
-// Each rate is probed through the driver first: that proves it is achievable on
-// this clock and leaves the port at K_ECP_BAUD_STANDARD, where init_uart() put it
-// and where the bus rests between FA/FB preambles.
-//
-// CAUTION: the cached frequency is only valid for the UART source clock in
-// effect when it was resolved.  This is safe today because the build fixes the
-// CPU at 240 MHz with CONFIG_PM_ENABLE off, so the source clock never moves.  If
-// dynamic frequency scaling is ever enabled, re-run this after any clock change
-// or the 2400-baud preamble will be sampled at the wrong rate.
+// The value holds only while the source clock does not change.  CONFIG_PM_ENABLE is off, so it is safe; with
+// frequency scaling, call this again after every clock change.
 void VistaBus::cache_baud_clock() {
   if (uart_set_baudrate(this->uart_num, K_ECP_BAUD_LEGACY) != ESP_OK) {
     ECP_LOGW(TAG, "could not set %u baud; fast rate switching disabled", static_cast<unsigned>(K_ECP_BAUD_LEGACY));
@@ -415,13 +341,8 @@ void VistaBus::set_baud_fast(uart_port_t port, bool standard) {
   const uint32_t baud = standard ? K_ECP_BAUD_STANDARD : K_ECP_BAUD_LEGACY;
 
   portENTER_CRITICAL(&baud_mux);
-  // On parts whose UART clock divider sits in a clock controller shared
-  // with other peripherals (SOC_PERIPH_CLK_CTRL_SHARED: only the ESP32-P4
-  // as of IDF 6.1), the write must hold the RCC lock.  Elsewhere it needs
-  // none.  This is what IDF 5.x's HP_UART_SRC_CLK_ATOMIC() expanded to;
-  // IDF 6 removed that macro and its header, so it is spelled out here.
-  // Nesting the RCC lock inside baud_mux is safe: nothing else ever takes
-  // baud_mux, so there is no lock-ordering pair to invert.
+  // Where several peripherals share one clock controller (only the ESP32-P4 as of IDF 6.1) the write must hold the
+  // RCC lock.  Nothing else takes baud_mux, so nesting is safe.
 #if SOC_PERIPH_CLK_CTRL_SHARED
   PERIPH_RCC_ATOMIC() { uart_ll_set_baudrate(UART_LL_GET_HW(port), baud, baud_sclk_freq); }
 #else
@@ -430,28 +351,13 @@ void VistaBus::set_baud_fast(uart_port_t port, bool standard) {
   portEXIT_CRITICAL(&baud_mux);
 }
 
-// ---------------------------------------------------------------------------
-// rx_tx_task — primary FreeRTOS task
-// ---------------------------------------------------------------------------
+// --- rx_tx_task — primary FreeRTOS task ---
 
-// This is the heart of the bus driver.  It runs at the highest FreeRTOS
-// priority and handles the ECP panel's rigid polling schedule:
-//
-//  1. Device messages: if the deviceMsgQueue holds a pending expander or RF
-//     notification and no transmission is already in progress, a type-2
-//     "pulse" (F1 poll) is sent to the target device to open a reply window.
-//     Messages older than K_DEVICE_MSG_MAX_WAIT_US (20 s) are discarded.
-//
-//  2. Stop detection: once the monitor task has also exited the loop can
-//     safely break and the task deletes itself.
-//
-//  3. Connection watchdog: if no data is received for 30 s the panel is
-//     marked disconnected.
-//
-//  4. Protocol dispatch: check_send_Q arms the next outgoing packet if one
-//     is queued, then handle_UART_events blocks briefly on the UART event
-//     queue and returns any byte received during that window.  The received
-//     byte is used to route to the appropriate dispatchFx() handler.
+// The bus driver.  Each pass:
+//   1. nudges the panel to poll a device that has a message waiting (deviceMsgQueue)
+//   2. exits if a stop was requested and the monitor task is gone
+//   3. marks the panel disconnected after 30 s of silence
+//   4. loads the next packet to send, waits for one UART event and hands any header byte to its dispatcher
 void VistaBus::rx_tx_task_(void *args) {
   // Configure the RX GPIO for any-edge interrupts.  The protocol layer uses
   // this to detect the start-of-frame pulse that precedes each panel packet.
@@ -468,11 +374,8 @@ void VistaBus::rx_tx_task_(void *args) {
 
   SendPacket pkt_to_send;
   while (true) {
-    // --- Device message / F1 poll handling ---
-    // If there is a pending device message (expander fault or RF sensor
-    // event) and the bus is idle, send an F1 poll to the target device.
-    // Rate-limit to one poll per K_PULSE_CYCLE_PERIOD ms to avoid bus
-    // collisions with back-to-back polls.
+    // A device message is waiting and no send is in progress: ask the panel to poll that device, at most once per
+    // K_PULSE_CYCLE_PERIOD.
     if (uxQueueMessagesWaiting(deviceMsgQueue) && !vprotocol_->req_to_send &&
         (esp_timer_get_time() - request_f1_time_ > K_PULSE_CYCLE_PERIOD * 1000)) {
       DeviceMsg q_msg;
@@ -491,17 +394,13 @@ void VistaBus::rx_tx_task_(void *args) {
       }
     }
 
-    // --- Stop check ---
-    // Only exit after the monitor task has already shut down; this ensures
-    // the monitor task can still unblock via the sentinel byte written by stop().
+    // Only once the monitor task has gone: stop() still needs this UART to wake it.
     if (this->stop_requested_ && monitor_rx_task_Handle == nullptr) {
       this->panel_connected_ = false;
       break;
     }
 
-    // --- Connection watchdog ---
-    // The panel sends data every ~250 ms.  If 30 s elapse with nothing
-    // received, assume the panel is powered off or disconnected.
+    // An active panel sends several frames a second.
     const int64_t now = esp_timer_get_time();
     if (now - last_data_received_ > 30LL * 1000 * 1000)
       this->panel_connected_ = false;
@@ -517,15 +416,10 @@ void VistaBus::rx_tx_task_(void *args) {
     }
 #endif
 
-    // --- Protocol handling ---
-    // check_send_Q: if a SendPacket is ready and the bus timing allows,
-    // move it into pkt_to_send so handle_UART_events can transmit it.
     vprotocol_->check_send_q(pkt_to_send);
 
-    // handle_UART_events: processes one UART event (data / break / timeout)
-    // and returns the number of bytes received (always 0 or 1 for ECP).
-    // Also manages the TX state machine, sending pkt_to_send when the bus
-    // grants a transmission window.
+    // Handles one UART event, sends pkt_to_send if the panel gives us the window, and returns the number of bytes
+    // received (0 or 1).
     uint8_t buf[1];
     const int rx_bytes = vprotocol_->handle_uart_events(pkt_to_send, buf);
 
@@ -536,9 +430,7 @@ void VistaBus::rx_tx_task_(void *args) {
       this->panel_connected_ = true;
       last_data_received_ = esp_timer_get_time();
 
-      // A type-2 send is a pulse-only marker (no data bytes).  Once the
-      // bus has been marked, consider the send complete immediately —
-      // there is no ACK to wait for.
+      // A type-2 send is only the address mark: once marked, it is done.
       if (vprotocol_->req_to_send && vprotocol_->pulse_marked && pkt_to_send.type == 2)
         vprotocol_->req_to_send = false;
 
@@ -558,9 +450,6 @@ void VistaBus::rx_tx_task_(void *args) {
           break;
       }
 
-      // Route the received command byte to the appropriate handler.
-      // Each 0xFx value corresponds to a specific panel message type
-      // defined by the Ademco ECP protocol.
       if (buf[0] == 0xF2) {
         vprotocol_->dispatch_f2();  // keypad poll
       } else if (buf[0] == 0xF6) {
@@ -594,27 +483,16 @@ void VistaBus::rx_tx_task_(void *args) {
   vTaskDelete(nullptr);  // FreeRTOS requires a task to delete itself this way
 }
 
-// ---------------------------------------------------------------------------
-// monitor_rx_task — secondary (expansion-bus) receive task
-// ---------------------------------------------------------------------------
+// --- monitor_rx_task — secondary (expansion-bus) receive task ---
 
-// This task reads the TX (green) wire of the keybus via a separate UART
-// configured in RX-only mode.  Expansion modules and RF receivers transmit
-// their responses on this wire.  Data arrives as 1–3 byte sequences; the
-// first byte(s) identify the message type and the final byte carries the
-// payload.
+// Reads what other devices send on the green wire: keypads, touchscreens, expanders, RF receivers and the LRR.
 //
-// 'val' is NOT a shift register over received bytes, despite how the header
-// tests below read.  It is the context word rx_tx_task hands over by task
-// notification when it dispatches a yellow-wire poll -- 0xF6 << 8 | address,
-// 0xFB << 16 | address << 8 | type, and so on.  buf[0] carries the green-wire
-// byte, separately.  The tests match on val's upper bytes to decide which
-// dispatcher owns the reply; each dispatcher then drains the rest of that
-// message from ext_uart_num itself, which is why one byte per notification is
-// enough to keep pace.
+// 'val' is not made of received bytes.  It is the context word rx_tx_task sends when it sees a poll on yellow (header,
+// address and, for some, type, one byte each), and it picks the handler.  buf[0] is the first green byte; the handler
+// reads the rest of the reply itself.
 void VistaBus::monitor_rx_task_(void *args) {
   uint8_t buf[1];
-  uint32_t val = 0;  // shift register accumulating up to 3 header bytes
+  uint32_t val = 0;  // context word of the poll being answered
 
   while (true) {
     if (this->stop_requested_)
@@ -624,17 +502,14 @@ void VistaBus::monitor_rx_task_(void *args) {
     // UART, then returns it in buf[0] and accumulates it into val.
     const int rx_bytes = vprotocol_->monitor_task_sync(buf, val);
     if (rx_bytes) {
-      // Identify message type from the upper bytes of the shift register.
-      // Once a known header is matched, dispatch and reset val so the
-      // next message starts fresh.
       if (static_cast<uint8_t>(val >> 8) == 0xF6) {
-        vprotocol_->dispatch_ext_f6(val, buf[0]);  // expander status
+        vprotocol_->dispatch_ext_f6(val, buf[0]);  // keypad or AUI reply
         val = 0;
       } else if (static_cast<uint8_t>(val >> 8) == 0xF8) {
-        vprotocol_->dispatch_ext_f8(val, buf[0]);  // zone-expander response
+        vprotocol_->dispatch_ext_f8(val, buf[0]);  // RIS or phone module reply
         val = 0;
       } else if (static_cast<uint8_t>(val >> 16) == 0xF9) {
-        vprotocol_->dispatch_ext_f9(val, buf[0]);  // RF receiver response
+        vprotocol_->dispatch_ext_f9(val, buf[0]);  // LRR reply
         val = 0;
       } else if (static_cast<uint8_t>(val >> 16) == 0xFA) {
         vprotocol_->dispatch_ext_fa(val, buf[0], vprotocol_->legacy_protocol);
@@ -655,15 +530,10 @@ void VistaBus::monitor_rx_task_(void *args) {
   vTaskDelete(nullptr);
 }
 
-// ---------------------------------------------------------------------------
-// Zone-expander helpers
-// ---------------------------------------------------------------------------
+// --- Zone-expander helpers ---
 
-// Compute the bit mask for a zone within its expander's status/supervision byte.
-//
-// V20P:   see expander_zone_bit() in expander_map.h.
-// SE:     zones 10–17 on the single fixed expander, zone 10 at bit 7, zone 17
-//         at bit 0 (linear left-to-right by zone number).
+// Bit of a zone in its expander's status and supervision bytes.  On SE the one expander has zone 10 at bit 7 and zone
+// 17 at bit 0; for the 20P see expander_zone_bit().
 static uint8_t get_zone_bit(uint8_t zone, bool legacy_protocol) {
   if (legacy_protocol) {
     const uint8_t offset = static_cast<uint8_t>((zone - 10) & 0x07);
@@ -672,19 +542,14 @@ static uint8_t get_zone_bit(uint8_t zone, bool legacy_protocol) {
   return esphome::alarm_panel::expander_zone_bit(zone);
 }
 
-// Expander address for a zone under the active protocol, or 0 if the zone is
-// outside what an emulated expander can carry (9–48 on V20P, 10–17 on the
-// legacy SE single expander).  Address 0 is the default RF receiver address,
-// so it must never be used for an expander.
+// Expander address for a zone, or 0 if no emulated expander can carry it.  0 is the RF receiver's default address, so
+// it must never be used for an expander.
 static uint8_t expander_address_for(uint8_t zone, bool legacy_protocol) {
   if (legacy_protocol)
     return (zone >= 10 && zone <= 17) ? 1 : 0;
   return esphome::alarm_panel::expander_address_for_zone(zone);
 }
 
-// Linear search through the emulated_expanders vector for the given address.
-// Returns a raw pointer into the vector element (safe as long as the vector
-// is not reallocated while the pointer is in use).
 VistaBus::EmulatedExpander *VistaBus::get_expander(uint8_t address) {
   for (auto &it : emulated_expanders) {
     if (it.address == address)
@@ -693,9 +558,7 @@ VistaBus::EmulatedExpander *VistaBus::get_expander(uint8_t address) {
   return nullptr;
 }
 
-// Build and queue an F1 poll packet (type == 2, payload size == 0) for the
-// given keybus address.  The rx_tx_task will send the pulse on the next
-// available bus window; the target device responds with its state.
+// Queue an address mark (type 2) that asks the panel to poll the device at 'address'.
 void VistaBus::request_f1_(uint8_t address) {
   SendPacket pkt{};
   pkt.type = 2;
@@ -704,18 +567,9 @@ void VistaBus::request_f1_(uint8_t address) {
   pkt.size = 0;
   pkt.sequence = 0;  // type-2 pulse carries no sequence; set it explicitly
 
-  // To the front, ahead of anything optional already queued.  This nudge is the
-  // first step in relaying a zone state the panel cannot learn any other way,
-  // and it is discarded after K_DEVICE_MSG_MAX_WAIT_US without an F1 window.  An AUI
-  // query or a clock sync queued in front of it holds the outgoing slot for a
-  // whole poll cycle -- 1.7 to 2.6 s measured -- and two or three of those in a
-  // row are enough to lose the relay.
-  //
-  // Device message order is unaffected.  This packet carries only an address;
-  // the message itself stays in deviceMsgQueue, which is untouched and strictly
-  // FIFO, and quick_decodeFA/quick_decodeFB take its head on the grant.  Nor can
-  // two nudges reorder against each other: rx_tx_task issues one only when
-  // req_to_send is clear and at most one per K_PULSE_CYCLE_PERIOD.
+  // To the front: this is the first step in relaying a zone state the panel cannot learn any other way, and the
+  // message expires after K_DEVICE_MSG_MAX_WAIT_US.  An optional AUI query ahead of it holds the slot for 1.7 to 2.6
+  // s.  The messages themselves stay in order in deviceMsgQueue.
   xQueueSendToFront(sendQueue, &pkt, 0);
 }
 
@@ -741,18 +595,13 @@ void VistaBus::set_zone_status_bit(uint8_t zone, bool open) {
     exp_msg.msg = static_cast<uint8_t>(open);
     exp_msg.time = esp_timer_get_time();
 
-    // Less serious than the RF case: quick_decodeFA() answers the panel's F7
-    // supervision poll from expander->zone_status_bits, which was already
-    // updated above, so expander state re-asserts within a poll cycle even if
-    // this notification is lost.  Still worth knowing about.
+    // Less serious than losing an RF message: zone_status_bits is already updated, and the reply to the panel's F7
+    // poll carries it.
     if (xQueueSend(deviceMsgQueue, &exp_msg, 0) != pdPASS)
       ECP_LOGW(TAG, "Device message queue full; dropped expander notify for zone %d.", zone);
   }
 }
 
-// Forward an RF sensor event to the panel.  Packages the sensor serial number
-// and message byte into a DeviceMsg addressed to the emulated RF receiver so
-// the rx_tx_task can deliver it on the next F1 poll cycle.
 void VistaBus::send_rf_msg(uint32_t serial, uint8_t msg) {
   DeviceMsg rf_msg;
   rf_msg.address = emulated_rf_receiver.address;
@@ -766,10 +615,8 @@ void VistaBus::send_rf_msg(uint32_t serial, uint8_t msg) {
     ECP_LOGE(TAG, "Device message queue full; dropped RF state for serial %" PRIu32 " (msg 0x%02X).", serial, msg);
 }
 
-// Register a zone with an emulated expander.  If no expander for that zone's
-// address exists yet, a new EmulatedExpander is created and added to the
-// vector.  The supervision bit for this zone is cleared (EOL OK / supervised)
-// in either case, marking the zone as enrolled.
+// A new expander is added if none has this zone's address yet.  Clearing the supervision bit marks the zone as
+// enrolled.
 void VistaBus::add_emulated_expander(uint8_t zone) {
   const uint8_t address = expander_address_for(zone, vprotocol_->legacy_protocol);
   if (address == 0) {
@@ -802,9 +649,7 @@ void VistaBus::emulate_rfr(uint8_t address) {
   emulated_rf_receiver.address = address;
 }
 
-// ---------------------------------------------------------------------------
-// Static trampolines — required by xTaskCreate which takes a plain function pointer
-// ---------------------------------------------------------------------------
+// --- Static trampolines — required by xTaskCreate which takes a plain function pointer ---
 
 void VistaBus::rx_tx_task_start(void *args) {
   VistaBus *tsk = static_cast<VistaBus *>(args);
