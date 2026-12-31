@@ -18,7 +18,8 @@
 struct ReceivedPacket {
   int type{0};  // 0 = yellow wire, 1 = green wire
   int source{0};
-  char payload[48]{};
+  // Longer than the 48 bytes of an F7: the panel's "User Code Error: Keys 0-9 Locked" for a touchscreen is an F2 of 51.
+  char payload[64]{};
   int size{0};
 };
 
