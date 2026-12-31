@@ -451,23 +451,23 @@ void VistaBus::rx_tx_task_(void *args) {
       }
 
       if (buf[0] == 0xF2) {
-        vprotocol_->dispatch_f2();  // keypad poll
+        vprotocol_->dispatch_f2();
       } else if (buf[0] == 0xF6) {
-        vprotocol_->dispatch_f6(pkt_to_send);  // status / command packet
+        vprotocol_->dispatch_f6(pkt_to_send);
       } else if (buf[0] == 0xF7) {
-        vprotocol_->dispatch_f7();  // long-range radio message
+        vprotocol_->dispatch_f7();
       } else if (buf[0] == 0xF8) {
-        vprotocol_->dispatch_f8();  // zone-expander poll
+        vprotocol_->dispatch_f8();
       } else if (buf[0] == 0xF9) {
-        vprotocol_->dispatch_f9();  // RF receiver poll
+        vprotocol_->dispatch_f9();
       } else if (buf[0] == 0xFA && vprotocol_->is_2400) {
-        vprotocol_->dispatch_fa();  // 2400-series extended status
+        vprotocol_->dispatch_fa();
       } else if (buf[0] == 0xFB && vprotocol_->is_2400) {
-        vprotocol_->dispatch_fb();  // 2400-series extended data
+        vprotocol_->dispatch_fb();
       } else if (vprotocol_->legacy_protocol && vprotocol_->is_2400) {
-        vprotocol_->dispatch_legacy_status_packet(buf[0]);  // SE-series status
+        vprotocol_->dispatch_legacy_status_packet(buf[0]);
       } else if (buf[0] == 0xFE && !vprotocol_->legacy_protocol) {
-        vprotocol_->dispatch_fe();  // zone programming
+        vprotocol_->dispatch_fe();
       } else {
         // Zeros between frames are discarded there.
         vprotocol_->note_unrecognized_byte(buf[0]);

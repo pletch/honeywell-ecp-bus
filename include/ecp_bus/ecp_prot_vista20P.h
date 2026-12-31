@@ -199,7 +199,7 @@ class Vista20P : public ProtocolBase<Vista20P> {
 
   // Read the rest of an FA poll, tell the monitor task about it and answer it if the expander is emulated.
   void dispatch_fa_impl() {
-    uint8_t data[K_FA_MESSAGE_LENGTH + 1];
+    uint8_t data[K_FA_MESSAGE_LENGTH + 2];
     ReceivedPacket received_packet{};
     received_packet.type = 0;
     received_packet.payload[0] = 0xFA;
@@ -207,9 +207,17 @@ class Vista20P : public ProtocolBase<Vista20P> {
 
     int rx_bytes = this->get_packet_event(&received_packet, data, 1, length - 1, vistabus_.uart_num,
                                           pdMS_TO_TICKS(K_UART_DELAY), vistabus_.uartevtQueue, sizeof(data));
+    if (rx_bytes == length - 1) {
+      const int extra = esphome::alarm_panel::fa_extra_bytes(received_packet.payload);
+      if (extra > 0) {
+        rx_bytes += this->get_packet_event(&received_packet, data, length, extra, vistabus_.uart_num,
+                                           pdMS_TO_TICKS(K_UART_DELAY), vistabus_.uartevtQueue, sizeof(data));
+      }
+    }
     bool chk = valid_chksum(received_packet.payload, 0, rx_bytes + 1);
     if (chk) {
-      uint32_t val = 0xFA << 16 | (received_packet.payload[2] << 8) | received_packet.payload[4];
+      const auto poll = esphome::alarm_panel::decode_fa_poll(received_packet.payload);
+      const uint32_t val = 0xFAu << 16 | static_cast<uint32_t>(poll.address) << 8 | poll.type;
       if (vistabus_.monitor_rx_task_Handle != nullptr)
         xTaskNotify(vistabus_.monitor_rx_task_Handle, val, eSetValueWithOverwrite);
       if (vistabus_.EXPemulation)

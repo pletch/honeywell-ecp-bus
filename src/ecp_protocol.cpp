@@ -988,10 +988,11 @@ void VistaECP::dispatch_ext_f9(uint32_t val, uint8_t header) {
   }
 }
 
-// Zone expander reply to an FA poll.  val is [FA][address bit][type].
+// Reply to an FA poll.  val is [FA][address][type]; the address is 0 if the poll named no known device.
 //
 // Type F1: a zone report from the polled expander, forwarded only if its address turns up.  An SE expander's report
 // is 5 bytes too; a real 4219 on an SE panel sent the checksum every time.
+// Relay commands: the reply is only logged; see expander_map.h.
 // Other types: a status reply, which starts with F0 or F4 and does not name the expander.
 void VistaECP::dispatch_ext_fa(uint32_t val, uint8_t header, bool legacy) {
   uint8_t data[7];
@@ -1002,17 +1003,10 @@ void VistaECP::dispatch_ext_fa(uint32_t val, uint8_t header, bool legacy) {
 
   if (static_cast<uint8_t>(val) == 0xF1)  // Incoming zone data from Expander
   {
-    // Map the one-hot bit-mask to the expander's keybus address.
-    uint8_t req_addr = 99;  // sentinel for "unknown"
-    if (legacy) {
-      req_addr = 1;  // legacy SE protocol uses a single fixed address
-    } else {
-      const uint8_t address = esphome::alarm_panel::expander_address_from_poll_bit(static_cast<uint8_t>(val >> 8));
-      if (address != 0)
-        req_addr = address;
-    }
-    ECP_LOGD(TAG, "dispatch_extFA: decoded expander address %d from bitmask 0x%02X", req_addr,
-             static_cast<uint8_t>(val >> 8));
+    // An SE panel has a single expander.
+    const uint8_t req_addr = legacy ? esphome::alarm_panel::K_SE_EXPANDER_ADDRESS : static_cast<uint8_t>(val >> 8);
+    if (req_addr == 0)
+      return;
 
     // Noise can come ahead of the reply while the expander starts up: skip up to four bytes, but let at most two
     // reads time out.
@@ -1053,6 +1047,10 @@ void VistaECP::dispatch_ext_fa(uint32_t val, uint8_t header, bool legacy) {
       rcvd_ext_pkt.source = 0xFA;
       xQueueSend(vistabus_.receiveQueue, &rcvd_ext_pkt, pdMS_TO_TICKS(10));
     }
+  } else if (esphome::alarm_panel::is_relay_command(static_cast<uint8_t>(val))) {
+    rx_bytes = uart_read_bytes(vistabus_.ext_uart_num, data + 1, 4, pdMS_TO_TICKS(K_UART_DELAY));
+    for (int i = 0; i <= rx_bytes; i++)
+      ECP_LOGD(TAG, "Relay module reply [%d]: %02X", i, data[i]);
   } else {
     // Non-zone-data FA packet: sync to the start byte, then read the body.
     const auto is_start = [legacy](uint8_t value) {

@@ -35,8 +35,8 @@ inline constexpr uint8_t K_F7_MESSAGE_LENGTH = 48;
 inline constexpr uint8_t K_F9_MESSAGE_LENGTH = 12;
 inline constexpr uint8_t K_F9_EXT_MESSAGE_LENGTH = 8;
 inline constexpr uint8_t K_RF_ZONE_MESSAGE_LENGTH = 7;
-inline constexpr uint8_t K_FA_MESSAGE_LENGTH = 6;
-inline constexpr uint8_t K_FA_LEGACY_MESSAGE_LENGTH = 5;
+inline constexpr uint8_t K_FA_MESSAGE_LENGTH = 6;         // up to 2 more; see fa_extra_bytes()
+inline constexpr uint8_t K_FA_LEGACY_MESSAGE_LENGTH = 5;  // 6 with a data byte
 // Zone report from a physical expander: address, 3 body bytes, checksum.
 inline constexpr uint8_t K_FA_EXT_ZONE_MESSAGE_LENGTH = 5;
 inline constexpr uint8_t K_FB_MESSAGE_LENGTH = 5;

@@ -63,6 +63,56 @@ constexpr uint8_t expander_address_from_poll_bit(uint8_t poll_bit) {
   return 0;
 }
 
+// --- FA frames from a V20P panel ---
+//
+//   FA 01 <bit> <seq> <type> [data] <checksum>        address 7-13, bit 1 << (address - 6)
+//   FA 01 01 <bit> <seq> <type> [data] <checksum>     address 14-20, bit 1 << (address - 13)
+//
+// The data byte is there when bit 4 of <seq> is set: 20-25 have none, 30 and 35 have one.  Seen on real panels:
+//
+//   FA 01 02 20 F7 EC           status poll of address 7
+//   FA 01 01 04 25 F1 EA        zone poll of address 15
+//   FA 01 02 30 00 02 D1        relay command to address 7, probably a 4229: output 2 off
+//   FA 01 01 08 30 F7 00 D5     status poll of address 16 on a VISTA-250BPT
+//
+// Relay commands have type 00 (set) or 0D (pulse).  Bits 0-3 of the data name the output.  Bit 7 means on and 0D means
+// pulse according to esphome-vistaECP; only "off" commands have been seen.  That module answered with one byte, its
+// address plus 80 for sequence 30 or plus 40 for 35.
+inline constexpr uint8_t K_FA_LONG_ADDRESS = 0x01;
+inline constexpr uint8_t K_FA_SEQ_HAS_DATA = 0x10;
+inline constexpr uint8_t K_RELAY_SET = 0x00;
+inline constexpr uint8_t K_RELAY_PULSE = 0x0D;
+
+constexpr bool is_relay_command(uint8_t type) { return type == K_RELAY_SET || type == K_RELAY_PULSE; }
+
+// Bytes of an FA frame beyond K_FA_MESSAGE_LENGTH.  'p' holds that many, starting with the FA.
+template<typename Byte> constexpr int fa_extra_bytes(const Byte *p) {
+  const bool long_address = (static_cast<uint8_t>(p[2]) & K_FA_LONG_ADDRESS) != 0;
+  const uint8_t seq = static_cast<uint8_t>(long_address ? p[4] : p[3]);
+  return (long_address ? 1 : 0) + ((seq & K_FA_SEQ_HAS_DATA) != 0 ? 1 : 0);
+}
+
+struct FaPoll {
+  uint8_t address;  // 7-20, or 0 if the frame names no device
+  uint8_t type;
+  bool has_data;
+  uint8_t data;
+};
+
+// 'p' holds a complete FA frame.
+template<typename Byte> constexpr FaPoll decode_fa_poll(const Byte *p) {
+  const bool long_address = (static_cast<uint8_t>(p[2]) & K_FA_LONG_ADDRESS) != 0;
+  const Byte *q = long_address ? p + 3 : p + 2;  // <bit>
+  const uint8_t base = long_address ? 13 : 6;
+  uint8_t address = 0;
+  for (uint8_t bit = 1; bit <= 7; bit++) {
+    if (static_cast<uint8_t>(q[0]) == static_cast<uint8_t>(1u << bit))
+      address = static_cast<uint8_t>(base + bit);
+  }
+  const bool has_data = (static_cast<uint8_t>(q[1]) & K_FA_SEQ_HAS_DATA) != 0;
+  return {address, static_cast<uint8_t>(q[2]), has_data, has_data ? static_cast<uint8_t>(q[3]) : uint8_t{0}};
+}
+
 // First byte of an expander's answer to an F7 poll: F0, or F4 while the module's own tamper is open.  It does not
 // name the expander.
 constexpr bool is_expander_status_start(uint8_t value) { return value == 0xF0 || value == 0xF4; }
@@ -116,6 +166,16 @@ static_assert(expander_address_from_poll_bit(0x02) == 7 && expander_address_from
                   expander_address_from_poll_bit(0x01) == 0 && expander_address_from_poll_bit(0x40) == 0 &&
                   expander_address_from_poll_bit(0x06) == 0,
               "expander poll bits");
+inline constexpr uint8_t K_TEST_FA_7[] = {0xFA, 0x01, 0x02, 0x20, 0xF7, 0xEC};
+inline constexpr uint8_t K_TEST_FA_15[] = {0xFA, 0x01, 0x01, 0x04, 0x25, 0xF1, 0xEA};
+inline constexpr uint8_t K_TEST_FA_RELAY[] = {0xFA, 0x01, 0x02, 0x30, 0x00, 0x02, 0xD1};
+inline constexpr uint8_t K_TEST_FA_16[] = {0xFA, 0x01, 0x01, 0x08, 0x30, 0xF7, 0x00, 0xD5};
+static_assert(fa_extra_bytes(K_TEST_FA_7) == 0 && decode_fa_poll(K_TEST_FA_7).address == 7 &&
+                  fa_extra_bytes(K_TEST_FA_15) == 1 && decode_fa_poll(K_TEST_FA_15).address == 15 &&
+                  decode_fa_poll(K_TEST_FA_15).type == 0xF1 && fa_extra_bytes(K_TEST_FA_RELAY) == 1 &&
+                  decode_fa_poll(K_TEST_FA_RELAY).address == 7 && decode_fa_poll(K_TEST_FA_RELAY).data == 0x02 &&
+                  fa_extra_bytes(K_TEST_FA_16) == 2 && decode_fa_poll(K_TEST_FA_16).address == 16,
+              "real FA frames");
 static_assert(expander_zone_bit(9) == 0x80 && expander_zone_bit(15) == 0x02 && expander_zone_bit(16) == 0x01,
               "expander zone bits");
 static_assert(decode_expander_report(7, 0x31, 0x00, 0xE8).zone == 15 &&

@@ -16,6 +16,7 @@
 // Written by Tim Pletcher.
 #pragma once
 
+#include "expander_map.h"
 #include "protocol_base.h"
 
 // Implements the legacy Vista SE variant of the ECP bus protocol.
@@ -312,6 +313,12 @@ class VistaSE : public ProtocolBase<VistaSE> {
 
     int rx_bytes = this->get_packet_event(&received_packet, data, 1, length - 1, vistabus_.uart_num,
                                           pdMS_TO_TICKS(K_UART_DELAY), vistabus_.uartevtQueue, sizeof(data));
+    // Bit 4 of the sequence byte adds a data byte on a V20P; assumed here, since no SE panel has been seen sending it.
+    if (rx_bytes == length - 1 &&
+        (static_cast<uint8_t>(received_packet.payload[2]) & esphome::alarm_panel::K_FA_SEQ_HAS_DATA) != 0) {
+      rx_bytes += this->get_packet_event(&received_packet, data, length, 1, vistabus_.uart_num,
+                                         pdMS_TO_TICKS(K_UART_DELAY), vistabus_.uartevtQueue, sizeof(data));
+    }
     bool chk = valid_chksum(received_packet.payload, 0, rx_bytes + 1);
     if (chk) {
       uint32_t val = 0xFA << 16 | (received_packet.payload[1] << 8) | received_packet.payload[3];
